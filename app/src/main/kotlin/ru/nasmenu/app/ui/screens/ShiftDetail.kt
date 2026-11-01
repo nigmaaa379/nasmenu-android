@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import ru.nasmenu.app.feature.ShiftDetailModel
 import ru.nasmenu.app.ui.design.AsyncButton
 import ru.nasmenu.app.ui.design.BottomActionBar
 import ru.nasmenu.app.ui.design.ButtonKind
@@ -32,6 +33,7 @@ import ru.nasmenu.app.ui.design.Dial
 import ru.nasmenu.app.ui.design.DoubleRule
 import ru.nasmenu.app.ui.design.ErrorState
 import ru.nasmenu.app.ui.design.GroundScreen
+import ru.nasmenu.app.ui.design.GuaranteedBadge
 import ru.nasmenu.app.ui.design.InfoNote
 import ru.nasmenu.app.ui.design.LeaderRow
 import ru.nasmenu.app.ui.design.LoadingState
@@ -49,9 +51,10 @@ import ru.nasmenu.app.ui.design.TitleBlock
 import ru.nasmenu.app.ui.design.semanticsHeading
 import ru.nasmenu.app.ui.theme.TextRole
 import ru.nasmenu.app.ui.theme.Theme
-import ru.nasmenu.app.feature.ShiftDetailModel
 import ru.nasmenu.core.domain.Bookability
+import ru.nasmenu.core.domain.EscrowText
 import ru.nasmenu.core.domain.Format
+import ru.nasmenu.core.domain.StatusTone
 import ru.nasmenu.core.model.Shift
 import java.time.Instant
 
@@ -89,6 +92,16 @@ fun ShiftDetailScreen(route: Route.ShiftDetail, state: MainTabsState) {
             }
         }
         item { ShiftMapCard(shift) }
+        if (shift.funded && app.meta?.escrow?.enabled == true) {
+            item {
+                InfoNote(
+                    "${EscrowText.GUARANTEED_HINT} Если работодатель не подтвердит смену, оплата придёт автоматически через " +
+                        "${Format.count(app.meta?.escrow?.autoReleaseH ?: 24, "час", "часа", "часов")} после её окончания. " +
+                        "Если что-то пошло не так — откройте спор в «Моих сменах».",
+                    icon = SIcons.shield, tone = StatusTone.POSITIVE,
+                )
+            }
+        }
         item {
             InfoNote(
                 "Бесплатная отмена — не позже чем за ${Format.count(rules.freeCancelHours, "час", "часа", "часов")} до начала. " +
@@ -174,7 +187,12 @@ fun ShiftReceipt(shift: Shift, now: Instant, showsCode: Boolean = false) {
         }
         DoubleRule()
         ReceiptTotal("Оплата за смену", Format.money(shift.pay))
-        SText("Время московское · выплата по СБП после подтверждения смены", TextRole.CAPTION, color = Theme.colors.inkSoft)
+        if (shift.funded) GuaranteedBadge()
+        SText(
+            if (shift.funded) "Время московское · оплата уже внесена и придёт по СБП после смены"
+            else "Время московское · выплата по СБП после подтверждения смены",
+            TextRole.CAPTION, color = Theme.colors.inkSoft,
+        )
     }
 }
 

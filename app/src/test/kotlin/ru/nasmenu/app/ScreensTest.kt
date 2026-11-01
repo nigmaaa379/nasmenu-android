@@ -31,6 +31,7 @@ import ru.nasmenu.app.ui.theme.SmenaTheme
 import ru.nasmenu.core.demo.DemoApi
 import ru.nasmenu.core.domain.MoscowTime
 import ru.nasmenu.core.model.Role
+import ru.nasmenu.core.model.ShiftDraft
 import ru.nasmenu.core.net.MemoryTokenStore
 
 /**
@@ -131,5 +132,53 @@ class ScreensTest {
         compose.mainClock.advanceTimeBy(1_000)
         compose.waitForIdle()
         snap("11_shift_form")
+    }
+
+    /** Безопасная сделка: оплата новой смены, спор по записи, споры у администратора. */
+    @Test
+    fun escrow() {
+        val app = app()
+        runBlocking { app.enterDemo(Role.EMPLOYER) }
+        val start = MoscowTime.date(2026, 6, 4, 9, 0)
+        runBlocking {
+            app.api.createShift(ShiftDraft(
+                title = "Фасовщик на склад", category = "warehouse", city = "Симферополь", address = "ул. Ленина, 1",
+                lat = 44.95, lon = 34.1, startsAt = start, endsAt = start.plusSeconds(8 * 3600L), pay = 2400, slots = 2,
+            ))
+        }
+        show(app)
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Фасовщик", substring = true))
+        compose.onAllNodes(hasClickAction() and hasText("Фасовщик", substring = true)).onFirst().performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Не оплачена", substring = true, ignoreCase = true).onFirst().assertExists()
+        snap("12_funding")
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Оплатить", substring = true, ignoreCase = true))
+        compose.onNodeWithText("Оплатить", substring = true, ignoreCase = true).performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Оплачена", substring = true, ignoreCase = true).onFirst().assertExists()
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.waitForIdle()
+
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Сборщик", substring = true))
+        compose.onAllNodes(hasClickAction() and hasText("Сборщик", substring = true)).onFirst().performClick()
+        compose.waitForIdle()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Открыть спор", ignoreCase = true))
+        snap("13_roster_escrow")
+        compose.onAllNodesWithText("Открыть спор", ignoreCase = true).onFirst().performClick()
+        compose.waitForIdle()
+        snap("14_dispute_sheet")
+    }
+
+    @Test
+    fun adminDisputes() {
+        val app = app()
+        runBlocking { app.enterDemo(Role.WORKER) }
+        show(app)
+        tab("Админ")
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Решить спор", ignoreCase = true))
+        snap("15_admin_disputes")
+        compose.onNodeWithText("Решить спор", ignoreCase = true).performClick()
+        compose.waitForIdle()
+        snap("16_resolve_sheet")
     }
 }

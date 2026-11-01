@@ -45,6 +45,7 @@ import ru.nasmenu.app.ui.design.FieldError
 import ru.nasmenu.app.ui.design.FormField
 import ru.nasmenu.app.ui.design.GroundAlert
 import ru.nasmenu.app.ui.design.GroundScreen
+import ru.nasmenu.app.ui.design.InfoNote
 import ru.nasmenu.app.ui.design.LeaderRow
 import ru.nasmenu.app.ui.design.PinMap
 import ru.nasmenu.app.ui.design.ReceiptCard
@@ -57,6 +58,8 @@ import ru.nasmenu.app.ui.design.Stepper
 import ru.nasmenu.app.ui.theme.TextRole
 import ru.nasmenu.app.ui.theme.Theme
 import ru.nasmenu.core.domain.Format
+import ru.nasmenu.core.domain.StatusTone
+import ru.nasmenu.core.model.FundingStatus
 
 /** Новая смена: что и где, время и оплата. Полноэкранная форма поверх вкладок. */
 @Composable
@@ -173,14 +176,33 @@ fun ShiftFormScreen(state: MainTabsState) {
                 }
             }
         }
+        if (model.needsPrepayment) {
+            item {
+                InfoNote(
+                    "Безопасная сделка: смену нужно оплатить заранее — ${Format.money(model.prepaymentTotal)} " +
+                        "(${Format.money(model.pay)} × ${Format.count(model.slots, "место", "места", "мест")}). " +
+                        "Деньги хранятся у платёжного партнёра и уходят исполнителю по СБП только после подтверждения смены. " +
+                        "Не пригодившееся вернётся вам.",
+                    icon = SIcons.shield, tone = StatusTone.ACCENT,
+                )
+            }
+        }
         model.errorMessage?.let { item { GroundAlert(it) } }
         item {
-            AsyncButton("Опубликовать · ${Format.money(model.pay)}", action = {
+            val label = if (model.needsPrepayment) "Создать и оплатить · ${Format.money(model.prepaymentTotal)}"
+            else "Опубликовать · ${Format.money(model.pay)}"
+            AsyncButton(label, action = {
                 focus.clearFocus()
                 val shift = model.submit()
                 if (shift != null) {
                     state.employerShifts.insert(shift)
-                    app.notice = Notice("Смена опубликована. Исполнители города получат уведомление.")
+                    if (shift.funding?.status == FundingStatus.UNFUNDED) {
+                        // Сразу к оплате: без неё смена не попадёт в ленту исполнителей.
+                        state.push(Route.Roster(shift))
+                        app.notice = Notice("Смена создана. Оплатите её — после оплаты исполнители увидят смену в ленте.", Notice.Style.INFO)
+                    } else {
+                        app.notice = Notice("Смена опубликована. Исполнители города получат уведомление.")
+                    }
                     close()
                 }
             }, kind = ButtonKind.PAPER, modifier = Modifier.fillMaxWidth())
