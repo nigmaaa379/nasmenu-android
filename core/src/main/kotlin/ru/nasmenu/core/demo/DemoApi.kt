@@ -10,18 +10,34 @@ import ru.nasmenu.core.domain.MoscowTime
 import ru.nasmenu.core.domain.Validation
 import ru.nasmenu.core.domain.issues
 import ru.nasmenu.core.domain.trimmed
+import ru.nasmenu.core.model.AdminDispute
+import ru.nasmenu.core.model.AdminDisputes
 import ru.nasmenu.core.model.AdminPayout
 import ru.nasmenu.core.model.AdminPayoutWorker
 import ru.nasmenu.core.model.AdminStats
 import ru.nasmenu.core.model.AdminUser
 import ru.nasmenu.core.model.Booking
 import ru.nasmenu.core.model.BookingCancellation
+import ru.nasmenu.core.model.BookingEscrow
 import ru.nasmenu.core.model.BookingRecord
 import ru.nasmenu.core.model.BookingStatus
 import ru.nasmenu.core.model.CheckInProof
+import ru.nasmenu.core.model.Dispute
+import ru.nasmenu.core.model.DisputeBooking
+import ru.nasmenu.core.model.DisputeOpened
+import ru.nasmenu.core.model.DisputeParticipant
+import ru.nasmenu.core.model.DisputeParty
+import ru.nasmenu.core.model.DisputeResolution
+import ru.nasmenu.core.model.DisputeScope
+import ru.nasmenu.core.model.DisputeShift
+import ru.nasmenu.core.model.DisputeStatus
 import ru.nasmenu.core.model.Earnings
 import ru.nasmenu.core.model.EmployerRegistration
 import ru.nasmenu.core.model.EmployerSummary
+import ru.nasmenu.core.model.EscrowStatus
+import ru.nasmenu.core.model.Funding
+import ru.nasmenu.core.model.FundingState
+import ru.nasmenu.core.model.FundingStatus
 import ru.nasmenu.core.model.LoginPoll
 import ru.nasmenu.core.model.LoginStart
 import ru.nasmenu.core.model.Me
@@ -94,6 +110,8 @@ class DemoApi(
     private val bookings get() = store.bookings
     private val payouts get() = store.payouts
     private val people get() = store.people
+    private val disputes get() = store.disputes
+    private val escrow get() = meta.escrow
 
     private suspend fun <T> op(block: () -> T): T {
         if (latencyMs > 0) delay(latencyMs)
@@ -173,6 +191,9 @@ class DemoApi(
         }
         throwIfInvalid(issues)
         me = me.copy(profile = profile)
+        if (!profile.payoutBank.isNullOrEmpty()) {
+            payouts.values.filter { it.workerId == USER_ID }.forEach { executePayout(it.payout.id) }
+        }
         me
     }
 
@@ -195,6 +216,7 @@ class DemoApi(
         val open = shifts.values
             .filter { it.shift.city == target && it.shift.status == ShiftStatus.OPEN && it.ownerId != USER_ID }
             .filter { Duration.between(now, it.shift.startsAt).seconds >= minBook }
+            .filter { !fundingRequired || it.shift.funded }
             .filter { category == null || it.shift.category == category }
             .map { store.withCounts(it.shift) }
             .sortedWith(compareBy<Shift> { it.startsAt }.thenBy { it.id })
@@ -204,8 +226,7 @@ class DemoApi(
     override suspend fun shift(id: Int): ShiftDetail = op {
         requireProfile()
         val stored = requireShift(id)
-        var shift = store.withCounts(stored.shift)
-        if (stored.ownerId != USER_ID) shift = shift.copy(checkinCode = null)
+        val shift = if (stored.ownerId == USER_ID) ownerView(stored) else store.withCounts(stored.shift).copy(checkinCode = null)
         val mine = bookings.values
             .filter { it.record.shiftId == id && it.workerId == USER_ID }
             .maxByOrNull { it.record.createdAt }
@@ -230,9 +251,10 @@ class DemoApi(
             description = clean.description,
             employer = EmployerSummary(profile.displayName, profile.rating, profile.ratingCount),
             checkinCode = "%04d".format(1000 + id % 9000),
+            funded = !escrow.enabled,
         )
         shifts[id] = DemoShift(shift, USER_ID)
-        shift
+        ownerView(shifts.getValue(id))
     }
 
     override suspend fun cancelShift(id: Int): ShiftCancellation = op {
@@ -248,7 +270,7 @@ class DemoApi(
                 notified++
             }
         }
-        ShiftCancellation(store.withCounts(updated.shift), notified)
+        ShiftCancellation(ownerView(updated), notified)
     }
 
     override suspend fun myShifts(includePast: Boolean): List<Shift> = op {
@@ -256,7 +278,7 @@ class DemoApi(
         val now = clock()
         val mine = shifts.values
             .filter { it.ownerId == USER_ID && (includePast || it.shift.endsAt > now) }
-            .map { store.withCounts(it.shift) }
+            .map(::ownerView)
         if (includePast) mine.sortedByDescending { it.startsAt } else mine.sortedBy { it.startsAt }
     }
 
@@ -270,6 +292,8 @@ class DemoApi(
                 RosterEntry(
                     id = stored.record.id, status = stored.record.status, createdAt = stored.record.createdAt,
                     checkinAt = stored.record.checkinAt, checkoutAt = stored.record.checkoutAt, rated = stored.ratedByEmployer,
+                    escrow = escrowOf(stored), dispute = disputeFor(stored.record.id),
+                    canDispute = canDispute(stored, DisputeParty.EMPLOYER),
                     worker = RosterWorker(
                         name = person?.profile?.fullName ?: "Исполнитель",
                         phone = person?.profile?.phone ?: "+79780000000",
@@ -290,6 +314,9 @@ class DemoApi(
         val shift = store.withCounts(requireShift(shiftId).shift)
         val now = clock()
         if (shift.status != ShiftStatus.OPEN) throw error(409, "conflict", "Смена отменена работодателем.")
+        if (fundingRequired && !shift.funded) {
+            throw error(409, "conflict", "Работодатель ещё не оплатил смену — запись откроется после оплаты.")
+        }
         if (Duration.between(now, shift.startsAt).seconds < meta.rules.minBookBeforeMin * 60L) {
             throw error(409, "conflict", "Запись на эту смену уже закрыта.")
         }
@@ -380,12 +407,13 @@ class DemoApi(
         if (stored.record.status != BookingStatus.CHECKED_IN && stored.record.status != BookingStatus.CHECKED_OUT) {
             throw error(409, "conflict", "Подтвердить можно только смену, на которую исполнитель отметился.")
         }
+        if (disputeFor(bookingId)?.status == DisputeStatus.OPEN) {
+            throw error(409, "conflict", "По смене открыт спор — решение примет поддержка НаСмену.")
+        }
         stored = stored.copy(record = stored.record.copy(status = BookingStatus.COMPLETED))
         bookings[bookingId] = stored
         val shift = requireShift(stored.record.shiftId).shift
-        val id = store.makeId()
-        payouts[id] = DemoPayout(Payout(id, shift.pay, PayoutStatus.PENDING, clock(),
-            shift = PayoutShift(shift.id, shift.title, shift.startsAt)), stored.workerId)
+        addPayout(stored, shift.pay)
         recordWithRating(stored, forEmployer = true)
     }
 
@@ -429,7 +457,99 @@ class DemoApi(
             month = mine.filter { it.createdAt >= monthStart }.sumOf { it.amount },
             completed = completed, payoutBank = profile.payoutBank, payoutPhone = profile.phone,
             recent = mine.sortedByDescending { it.createdAt }.take(10),
+            guaranteed = guaranteedForMe(),
         )
+    }
+
+    // endregion
+    // region Безопасная сделка
+
+    override suspend fun funding(shiftId: Int): FundingState = op {
+        val stored = requireOwnShift(shiftId)
+        FundingState(fundingOf(stored) ?: Funding(), ownerView(stored))
+    }
+
+    override suspend fun startFunding(shiftId: Int): FundingState = op {
+        var stored = requireOwnShift(shiftId)
+        if (!escrow.enabled) throw error(409, "conflict", "Оплата смен через приложение не подключена.")
+        if (stored.shift.status != ShiftStatus.OPEN) throw error(409, "conflict", "Смена отменена или закрыта — оплата не нужна.")
+        if (clock() >= stored.shift.startsAt) throw error(409, "conflict", "Смена уже началась — оплатить её нельзя.")
+        if (!stored.shift.funded) {
+            // В демо оплата проходит сразу — без страницы платёжного партнёра.
+            stored = stored.copy(shift = stored.shift.copy(funded = true), paidAt = clock())
+            shifts[shiftId] = stored
+        }
+        FundingState(fundingOf(stored) ?: Funding(), ownerView(stored))
+    }
+
+    override suspend fun openDispute(bookingId: Int, reason: String, comment: String): DisputeOpened = op {
+        val profile = requireProfile()
+        val stored = bookings[bookingId]
+        val owner = stored?.let { shifts[it.record.shiftId]?.ownerId }
+        if (stored == null || owner == null) throw error(404, "not_found", "Запись не найдена.")
+        val party = when {
+            profile.isWorker && stored.workerId == USER_ID -> DisputeParty.WORKER
+            profile.isEmployer && owner == USER_ID -> DisputeParty.EMPLOYER
+            else -> throw error(404, "not_found", "Запись не найдена.")
+        }
+        if (!escrow.enabled) throw error(409, "conflict", "Споры доступны только для смен с безопасной сделкой.")
+        val reasons = if (party == DisputeParty.WORKER) meta.disputeReasons.worker else meta.disputeReasons.employer
+        val picked = reasons.firstOrNull { it.code == reason }
+            ?: throw error(422, "rule_violation", "Выберите причину спора из списка.")
+        val text = comment.trim()
+        if (text.length !in escrow.commentMin..escrow.commentMax) {
+            throw error(422, "rule_violation", "Опишите ситуацию: от ${escrow.commentMin} до ${escrow.commentMax} символов.")
+        }
+        disputeProblem(stored, party)?.let { (status, message) ->
+            throw error(status, if (status == 409) "conflict" else "rule_violation", message)
+        }
+        val id = store.makeId()
+        val dispute = Dispute(
+            id = id, bookingId = bookingId, openedBy = party, reason = picked.code, reasonTitle = picked.title,
+            comment = text, createdAt = clock(),
+        )
+        disputes[id] = dispute
+        DisputeOpened(dispute, escrowOf(stored), canDispute = false, bookingId = bookingId, bookingStatus = stored.record.status)
+    }
+
+    override suspend fun adminDisputes(scope: DisputeScope): AdminDisputes = op {
+        requireAdmin()
+        val all = disputes.values.toList()
+        val items = when (scope) {
+            DisputeScope.ALL -> all.sortedByDescending { it.id }
+            DisputeScope.OPEN -> all.filter { it.status == DisputeStatus.OPEN }.sortedWith(compareBy({ it.createdAt }, { it.id }))
+            DisputeScope.RESOLVED -> all.filter { it.status == DisputeStatus.RESOLVED }.sortedWith(compareBy({ it.createdAt }, { it.id }))
+        }
+        AdminDisputes(items.mapNotNull(::adminDispute), all.count { it.status == DisputeStatus.OPEN })
+    }
+
+    override suspend fun resolveDispute(id: Int, workerAmount: Int, comment: String): AdminDispute = op {
+        requireAdmin()
+        val dispute = disputes[id] ?: throw error(404, "not_found", "Спор не найден.")
+        val stored = bookings[dispute.bookingId] ?: throw error(404, "not_found", "Спор не найден.")
+        val shift = requireShift(stored.record.shiftId).shift
+        if (dispute.status != DisputeStatus.OPEN) throw error(409, "conflict", "Спор уже решён.")
+        if (workerAmount !in 0..shift.pay) throw error(422, "rule_violation", "Сумма исполнителю — от 0 до ${shift.pay} ₽.")
+        val resolution = when (workerAmount) {
+            shift.pay -> DisputeResolution.WORKER
+            0 -> DisputeResolution.EMPLOYER
+            else -> DisputeResolution.SPLIT
+        }
+        disputes[id] = dispute.copy(
+            status = DisputeStatus.RESOLVED, resolution = resolution, workerAmount = workerAmount,
+            resolutionComment = comment.trim().take(escrow.commentMax), resolvedAt = clock(),
+        )
+        val wasNoShow = stored.record.status == BookingStatus.NO_SHOW
+        val completed = stored.copy(record = stored.record.copy(status = BookingStatus.COMPLETED))
+        bookings[completed.record.id] = completed
+        if (wasNoShow && workerAmount > 0) {
+            // Невыход оказался ошибочным — снимаем штраф.
+            allPeople().firstOrNull { it.id == stored.workerId }?.let { p ->
+                save(p.copy(profile = p.profile.copy(strikes = maxOf(0, p.profile.strikes - 1))))
+            }
+        }
+        if (workerAmount > 0) addPayout(completed, workerAmount)
+        adminDispute(disputes.getValue(id)) ?: throw error(404, "not_found", "Спор не найден.")
     }
 
     // endregion
@@ -457,6 +577,7 @@ class DemoApi(
             payoutsPending = payouts.values.filter { it.payout.status == PayoutStatus.PENDING }.sumOf { it.payout.amount },
             payoutsPaid30d = paid.sumOf { it.payout.amount },
             workersByRegion = workers.groupingBy { it.profile.region }.eachCount(),
+            disputesOpen = disputes.values.count { it.status == DisputeStatus.OPEN },
         )
     }
 
@@ -500,7 +621,7 @@ class DemoApi(
         requireAdmin()
         val entry = payouts[id] ?: throw error(404, "not_found", "Выплата не найдена.")
         if (entry.payout.status != PayoutStatus.PENDING) throw error(409, "conflict", "Выплата уже отмечена.")
-        val updated = entry.copy(payout = entry.payout.copy(status = PayoutStatus.PAID, paidAt = clock()))
+        val updated = entry.copy(payout = entry.payout.copy(status = PayoutStatus.PAID, paidAt = clock(), error = null))
         payouts[id] = updated
         adminPayout(updated)
     }
@@ -553,8 +674,11 @@ class DemoApi(
         return stored
     }
 
-    private fun recordWithRating(stored: DemoBooking, forEmployer: Boolean): BookingRecord =
-        stored.record.copy(rated = if (forEmployer) stored.ratedByEmployer else stored.ratedByWorker)
+    private fun recordWithRating(stored: DemoBooking, forEmployer: Boolean): BookingRecord = stored.record.copy(
+        rated = if (forEmployer) stored.ratedByEmployer else stored.ratedByWorker,
+        escrow = escrowOf(stored), dispute = disputeFor(stored.record.id),
+        canDispute = canDispute(stored, if (forEmployer) DisputeParty.EMPLOYER else DisputeParty.WORKER),
+    )
 
     /** Запись исполнителя в формате API: телефон работодателя — только пока запись активна. */
     private fun view(id: Int): Booking {
@@ -564,6 +688,130 @@ class DemoApi(
         val shift = store.withCounts(owned.shift).copy(checkinCode = null)
         val phone = if (stored.record.status.isActive) people[owned.ownerId]?.profile?.phone ?: "+79785550050" else null
         return Booking(recordWithRating(stored, forEmployer = false), shift, phone)
+    }
+
+    private val fundingRequired: Boolean get() = escrow.enabled && escrow.required
+
+    /** Смена для владельца: счётчики мест и статус оплаты. */
+    private fun ownerView(stored: DemoShift): Shift = store.withCounts(stored.shift).copy(funding = fundingOf(stored))
+
+    private fun fundingOf(stored: DemoShift): Funding? {
+        if (!escrow.enabled) return null
+        val shift = stored.shift
+        val amount = shift.pay * shift.slots
+        val fee = (amount * escrow.feePct / 100.0).roundToInt()
+        val records = bookings.values.filter { it.record.shiftId == shift.id }
+        val finished = shift.status == ShiftStatus.CANCELLED || (
+            shift.endsAt <= clock() && records.none { it.record.status.isActive } &&
+                records.none { disputeFor(it.record.id)?.status == DisputeStatus.OPEN })
+        val spent = records.sumOf { b -> payoutFor(b.record.id)?.amount ?: 0 }
+        val settled = shift.funded && finished
+        return Funding(
+            required = escrow.required,
+            status = when {
+                settled -> FundingStatus.SETTLED
+                shift.funded -> FundingStatus.FUNDED
+                else -> FundingStatus.UNFUNDED
+            },
+            amount = amount, fee = fee, total = amount + fee,
+            paidAt = if (shift.funded) stored.paidAt ?: shift.startsAt.minusSeconds(2 * 86_400L) else null,
+            refundedAmount = if (settled) maxOf(0, amount + fee - spent) else null,
+        )
+    }
+
+    private fun disputeFor(bookingId: Int): Dispute? = disputes.values.firstOrNull { it.bookingId == bookingId }
+
+    private fun payoutFor(bookingId: Int): Payout? = payouts.values.firstOrNull { it.bookingId == bookingId }?.payout
+
+    /** Деньги по записи — как `booking_escrow` на сервере. */
+    private fun escrowOf(stored: DemoBooking): BookingEscrow? {
+        val shift = shifts[stored.record.shiftId]?.shift ?: return null
+        if (!escrow.enabled || !shift.funded) return null
+        val dispute = disputeFor(stored.record.id)
+        val payout = payoutFor(stored.record.id)
+        var releaseAt: Instant? = null
+        val status = when {
+            dispute?.status == DisputeStatus.OPEN -> EscrowStatus.DISPUTED
+            payout != null -> if (payout.status == PayoutStatus.PAID) EscrowStatus.PAID else EscrowStatus.RELEASED
+            stored.record.status.isActive -> {
+                releaseAt = shift.endsAt.plusSeconds(escrow.autoReleaseH * 3600L)
+                EscrowStatus.HELD
+            }
+            stored.record.status == BookingStatus.COMPLETED -> EscrowStatus.REFUNDED
+            else -> EscrowStatus.RETURNED
+        }
+        return BookingEscrow(
+            status = status, amount = payout?.amount ?: shift.pay, releaseAt = releaseAt,
+            payoutStatus = payout?.status, payoutError = payout?.error?.takeIf { payout.status == PayoutStatus.PENDING },
+        )
+    }
+
+    /** Почему спор открыть нельзя: (HTTP-статус, сообщение) или `null`. */
+    private fun disputeProblem(stored: DemoBooking, party: DisputeParty): Pair<Int, String>? {
+        val shift = shifts[stored.record.shiftId]?.shift ?: return 404 to "Запись не найдена."
+        val allowed = if (party == DisputeParty.WORKER) {
+            setOf(BookingStatus.CHECKED_IN, BookingStatus.CHECKED_OUT, BookingStatus.NO_SHOW)
+        } else {
+            setOf(BookingStatus.CHECKED_IN, BookingStatus.CHECKED_OUT)
+        }
+        if (disputeFor(stored.record.id) != null) return 409 to "Спор по этой записи уже открыт."
+        if (stored.record.status !in allowed) {
+            return 409 to "По этой записи спор открыть нельзя: смена не состоялась или уже подтверждена."
+        }
+        if (payoutFor(stored.record.id) != null) return 409 to "Смена уже подтверждена — оплата начислена исполнителю."
+        val now = clock()
+        if (now < shift.startsAt) return 422 to "Спор можно открыть после начала смены."
+        val hours = if (party == DisputeParty.EMPLOYER) escrow.autoReleaseH else escrow.disputeWindowH
+        if (now >= shift.endsAt.plusSeconds(hours * 3600L)) return 422 to "Срок для открытия спора истёк."
+        return null
+    }
+
+    private fun canDispute(stored: DemoBooking, party: DisputeParty): Boolean =
+        escrow.enabled && disputeProblem(stored, party) == null
+
+    /** Начислить оплату исполнителю; по оплаченной смене — сразу выплатить по СБП. */
+    private fun addPayout(stored: DemoBooking, amount: Int) {
+        val shift = shifts[stored.record.shiftId]?.shift ?: return
+        val id = store.makeId()
+        payouts[id] = DemoPayout(Payout(id, amount, PayoutStatus.PENDING, clock(),
+            shift = PayoutShift(shift.id, shift.title, shift.startsAt)), stored.workerId, stored.record.id)
+        executePayout(id)
+    }
+
+    /** Автоматическая выплата: в демо проходит сразу, если исполнитель указал банк. */
+    private fun executePayout(id: Int) {
+        val entry = payouts[id] ?: return
+        if (entry.payout.status != PayoutStatus.PENDING) return
+        val shift = entry.bookingId?.let { bookings[it] }?.let { shifts[it.record.shiftId] }?.shift ?: return
+        if (!escrow.enabled || !shift.funded) return
+        val bank = allPeople().firstOrNull { it.id == entry.workerId }?.profile?.payoutBank
+        payouts[id] = if (bank.isNullOrBlank()) {
+            entry.copy(payout = entry.payout.copy(error = DemoStore.NO_BANK))
+        } else {
+            entry.copy(payout = entry.payout.copy(status = PayoutStatus.PAID, paidAt = clock(), error = null))
+        }
+    }
+
+    private fun guaranteedForMe(): Int = bookings.values
+        .filter { it.workerId == USER_ID && it.record.status.isActive && disputeFor(it.record.id)?.status != DisputeStatus.OPEN }
+        .mapNotNull { shifts[it.record.shiftId]?.shift }
+        .filter { escrow.enabled && it.funded }
+        .sumOf { it.pay }
+
+    private fun adminDispute(dispute: Dispute): AdminDispute? {
+        val stored = bookings[dispute.bookingId] ?: return null
+        val owned = shifts[stored.record.shiftId] ?: return null
+        val shift = owned.shift
+        val everyone = allPeople()
+        fun participant(id: Long) = everyone.firstOrNull { it.id == id }?.let { p ->
+            DisputeParticipant(p.id, if (p.profile.isEmployer) p.profile.displayName else p.profile.fullName, p.profile.phone)
+        }
+        return AdminDispute(
+            dispute = dispute,
+            booking = DisputeBooking(stored.record.id, stored.record.status, stored.record.checkinAt, stored.record.checkoutAt),
+            shift = DisputeShift(shift.id, shift.title, shift.city, shift.address, shift.startsAt, shift.endsAt, shift.pay, shift.funded),
+            worker = participant(stored.workerId), employer = participant(owned.ownerId),
+        )
     }
 
     private fun allPeople(): List<DemoPerson> = buildList {
