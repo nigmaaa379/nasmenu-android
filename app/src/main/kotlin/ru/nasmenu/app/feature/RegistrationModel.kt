@@ -1,0 +1,112 @@
+package ru.nasmenu.app.feature
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import ru.nasmenu.core.domain.MoscowTime
+import ru.nasmenu.core.domain.Validation
+import ru.nasmenu.core.model.EmployerRegistration
+import ru.nasmenu.core.model.Me
+import ru.nasmenu.core.model.Meta
+import ru.nasmenu.core.model.Role
+import ru.nasmenu.core.model.WorkerRegistration
+import ru.nasmenu.core.net.ApiError
+import ru.nasmenu.core.net.SmenaApi
+import ru.nasmenu.core.net.userMessage
+import java.time.Instant
+
+/** Регистрация исполнителя (самозанятый) или работодателя. Ошибки сервера по полям — там же, где локальные. */
+class RegistrationModel(
+    private val api: SmenaApi,
+    val meta: Meta,
+    private val now: () -> Instant = Instant::now,
+) {
+    var role by mutableStateOf(Role.WORKER)
+    var fullName by mutableStateOf("")
+    var birthDate: Instant by mutableStateOf(MoscowTime.zoned(now()).minusYears(25).toInstant())
+    var phone by mutableStateOf("")
+    var city by mutableStateOf(meta.cities.firstOrNull()?.name ?: "")
+    var inn by mutableStateOf("")
+    var companyName by mutableStateOf("")
+    var contactName by mutableStateOf("")
+    var consent by mutableStateOf(false)
+
+    val issues = mutableStateMapOf<String, String>()
+    var isSubmitting by mutableStateOf(false)
+        private set
+    var errorMessage: String? by mutableStateOf(null)
+        private set
+
+    /** Самая поздняя допустимая дата рождения (18 лет) — граница выбора даты. */
+    val latestBirthDate: Instant get() = MoscowTime.zoned(now()).minusYears(18).toInstant()
+    val earliestBirthDate: Instant get() = MoscowTime.zoned(now()).minusYears(100).toInstant()
+
+    fun clearIssue(field: String) {
+        issues.remove(field)
+        errorMessage = null
+    }
+
+    fun validate(): Boolean {
+        issues.clear()
+        makeRequest()
+        return issues.isEmpty()
+    }
+
+    private sealed interface Request {
+        data class Worker(val r: WorkerRegistration) : Request
+        data class Employer(val r: EmployerRegistration) : Request
+    }
+
+    private fun makeRequest(): Request? {
+        val found = linkedMapOf<String, String>()
+        if (!consent) found["consent"] = "Нужно согласие на обработку персональных данных."
+        if (meta.city(city) == null) found["city"] = "Выберите город из списка."
+        val phoneValue = Validation.phone(phone).collect(found)
+        val request: Request? = when (role) {
+            Role.WORKER -> {
+                val name = Validation.name(fullName, field = "full_name", label = "ФИО").collect(found)
+                val birth = Validation.birthDate(birthDate, now()).collect(found)
+                val innValue = Validation.inn(inn, personOnly = true).collect(found)
+                if (name != null && birth != null && phoneValue != null && innValue != null && found.isEmpty()) {
+                    Request.Worker(WorkerRegistration(consent = consent, fullName = name, birthDate = birth,
+                        phone = phoneValue, city = city, inn = innValue))
+                } else null
+            }
+            Role.EMPLOYER -> {
+                val company = Validation.name(companyName, field = "company_name", label = "Название компании").collect(found)
+                val contact = Validation.name(contactName, field = "contact_name", label = "Контактное лицо").collect(found)
+                val innValue = Validation.inn(inn, personOnly = false).collect(found)
+                if (company != null && contact != null && phoneValue != null && innValue != null && found.isEmpty()) {
+                    Request.Employer(EmployerRegistration(consent = consent, companyName = company, contactName = contact,
+                        phone = phoneValue, city = city, inn = innValue))
+                } else null
+            }
+        }
+        issues.clear()
+        issues.putAll(found)
+        return request
+    }
+
+    /** Отправляет регистрацию. Возвращает обновлённого пользователя или `null` при ошибке. */
+    suspend fun submit(): Me? {
+        if (isSubmitting) return null
+        errorMessage = null
+        val request = makeRequest() ?: return null
+        isSubmitting = true
+        try {
+            return attempt({
+                when (request) {
+                    is Request.Worker -> api.registerWorker(request.r)
+                    is Request.Employer -> api.registerEmployer(request.r)
+                }
+            }) { error ->
+                val fields = (error as? ApiError)?.fieldErrors ?: emptyMap()
+                fields.forEach { (k, v) -> issues.putIfAbsent(k, v) }
+                errorMessage = if (fields.isEmpty()) error.userMessage else "Проверьте отмеченные поля."
+            }
+        } finally {
+            isSubmitting = false
+        }
+    }
+}

@@ -1,55 +1,74 @@
 package ru.nasmenu.app
 
-import android.content.Intent
+import android.app.Application
+import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
+import androidx.activity.viewModels
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import ru.nasmenu.app.platform.Notifier
-import ru.nasmenu.app.ui.AppRoot
-import ru.nasmenu.app.ui.DeepLink
-import ru.nasmenu.app.ui.theme.NaSmenuTheme
+import ru.nasmenu.app.env.AppEnvironment
+import ru.nasmenu.app.feature.AppModel
+import ru.nasmenu.app.ui.design.LocalAppScope
+import ru.nasmenu.app.ui.screens.AppRoot
+import ru.nasmenu.app.ui.theme.SmenaTheme
+import ru.nasmenu.core.model.Role
 
-class MainActivity : ComponentActivity() {
-    private val deepLink = MutableStateFlow<DeepLink?>(null)
+/** Состояние приложения переживает пересоздание экрана; клиент API и сессия — общие. */
+class AppViewModel(application: Application) : AndroidViewModel(application) {
+    val env = AppEnvironment(application)
+    val app: AppModel = AppModel(env.makeClient(), makeDemoApi = env::makeDemo)
+    private var started = false
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
-        super.onCreate(savedInstanceState)
-        val container = (application as NaSmenuApp).container
-        handle(intent)
-        setContent {
-            NaSmenuTheme {
-                AppRoot(container, deepLink)
+    init {
+        env.onUnauthorized = { withContext(Dispatchers.Main) { app.sessionExpired() } }
+    }
+
+    /** Первый запуск: обычный старт или сразу демо (`--es smena.demo worker|employer|new`). */
+    fun launch(demo: String?) {
+        if (started) return
+        started = true
+        viewModelScope.launch {
+            when (demo) {
+                "worker" -> app.enterDemo(Role.WORKER)
+                "employer" -> app.enterDemo(Role.EMPLOYER)
+                "new" -> app.enterDemo(null)
+                else -> app.start()
             }
         }
-        // Пока приложение на экране — проверяем правила раз в минуту, как планировщик бота.
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                while (true) {
-                    withContext(Dispatchers.IO) { runCatching { container.app.maintenance.tick() } }
-                    delay(60_000)
+    }
+}
+
+class MainActivity : ComponentActivity() {
+    companion object {
+        const val DEMO_EXTRA = "smena.demo"
+    }
+
+    private val model: AppViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // Синий фон и тёмный «корпус» панели вкладок — светлые значки системных панелей в обеих темах.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
+        model.launch(intent?.getStringExtra(DEMO_EXTRA))
+        setContent {
+            SmenaTheme {
+                CompositionLocalProvider(LocalAppScope provides model.viewModelScope) {
+                    AppRoot(model.app, model.env)
                 }
             }
         }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        handle(intent)
-    }
-
-    private fun handle(intent: Intent?) {
-        val userId = intent?.getLongExtra(Notifier.EXTRA_USER_ID, -1L)?.takeIf { it > 0 } ?: return
-        val shiftId = intent.getLongExtra(Notifier.EXTRA_SHIFT_ID, -1L).takeIf { it > 0 }
-        deepLink.value = DeepLink(userId, shiftId)
     }
 }

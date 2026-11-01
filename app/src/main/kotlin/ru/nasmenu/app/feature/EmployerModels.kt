@@ -1,0 +1,258 @@
+package ru.nasmenu.app.feature
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import ru.nasmenu.core.domain.Format
+import ru.nasmenu.core.domain.MoscowTime
+import ru.nasmenu.core.domain.RosterActions
+import ru.nasmenu.core.domain.canBeCancelledByOwner
+import ru.nasmenu.core.domain.issues
+import ru.nasmenu.core.domain.trimmed
+import ru.nasmenu.core.model.BookingStatus
+import ru.nasmenu.core.model.City
+import ru.nasmenu.core.model.Meta
+import ru.nasmenu.core.model.RosterEntry
+import ru.nasmenu.core.model.Rules
+import ru.nasmenu.core.model.Shift
+import ru.nasmenu.core.model.ShiftCancellation
+import ru.nasmenu.core.model.ShiftDraft
+import ru.nasmenu.core.net.SmenaApi
+import ru.nasmenu.core.net.userMessage
+import java.time.Duration
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/** Смены работодателя: предстоящие и прошедшие. */
+class EmployerShiftsModel(private val api: SmenaApi, private val now: () -> Instant = Instant::now) {
+    val upcoming = mutableStateListOf<Shift>()
+    val past = mutableStateListOf<Shift>()
+    var isLoading by mutableStateOf(false)
+        private set
+    var hasLoaded by mutableStateOf(false)
+        private set
+    var errorMessage: String? by mutableStateOf(null)
+        private set
+
+    suspend fun load() {
+        isLoading = true
+        errorMessage = null
+        try {
+            val all = attempt({ api.myShifts(includePast = true) }) { errorMessage = it.userMessage } ?: return
+            val moment = now()
+            upcoming.clear()
+            upcoming.addAll(all.filter { it.endsAt > moment }.sortedBy { it.startsAt })
+            past.clear()
+            past.addAll(all.filter { it.endsAt <= moment }.sortedByDescending { it.startsAt })
+        } finally {
+            isLoading = false
+            hasLoaded = true
+        }
+    }
+
+    fun insert(shift: Shift) {
+        upcoming.removeAll { it.id == shift.id }
+        upcoming.add(shift)
+        upcoming.sortBy { it.startsAt }
+    }
+
+    fun replace(shift: Shift) {
+        upcoming.indexOfFirst { it.id == shift.id }.takeIf { it >= 0 }?.let { upcoming[it] = shift }
+        past.indexOfFirst { it.id == shift.id }.takeIf { it >= 0 }?.let { past[it] = shift }
+    }
+}
+
+/** Форма новой смены. Ошибки показываются после первой попытки публикации и обновляются на лету. */
+class ShiftFormModel(
+    private val api: SmenaApi,
+    val meta: Meta,
+    city: String,
+    private val now: () -> Instant = Instant::now,
+) {
+    var title by mutableStateOf("")
+    var category by mutableStateOf(meta.categories.firstOrNull()?.code ?: "")
+    private var cityState by mutableStateOf("")
+    var city: String
+        get() = cityState
+        set(value) {
+            val changed = value != cityState
+            cityState = value
+            if (changed) useCityCenter()
+        }
+    var address by mutableStateOf("")
+    var lat by mutableStateOf(0.0)
+    var lon by mutableStateOf(0.0)
+    var startsAt: Instant by mutableStateOf(Instant.EPOCH)
+        private set
+    var endsAt: Instant by mutableStateOf(Instant.EPOCH)
+    var pay by mutableStateOf(2500)
+    var slots by mutableStateOf(1)
+    var description by mutableStateOf("")
+    var showIssues by mutableStateOf(false)
+        private set
+    var isSubmitting by mutableStateOf(false)
+        private set
+    var errorMessage: String? by mutableStateOf(null)
+        private set
+
+    init {
+        val place = meta.city(city) ?: meta.cities.firstOrNull()
+        cityState = place?.name ?: city
+        lat = place?.lat ?: 0.0
+        lon = place?.lon ?: 0.0
+        // По умолчанию — завтра с 9:00 до 17:00 по Москве.
+        val tomorrow = MoscowTime.zoned(now()).truncatedTo(ChronoUnit.DAYS).plusDays(1)
+        startsAt = tomorrow.plusHours(9).toInstant()
+        endsAt = tomorrow.plusHours(17).toInstant()
+    }
+
+    val draft: ShiftDraft
+        get() = ShiftDraft(title = title, category = category, city = city, address = address, lat = lat, lon = lon,
+            startsAt = startsAt, endsAt = endsAt, pay = pay, slots = slots, description = description)
+
+    val issues: Map<String, String> get() = if (showIssues) draft.issues(meta, now()) else emptyMap()
+
+    val hours: Double get() = max(0.0, Duration.between(startsAt, endsAt).seconds / 3600.0)
+    val hourlyPay: Int get() = if (hours > 0) (pay / hours).roundToInt() else 0
+    val cityCenter: City? get() = meta.city(city)
+    val hasEdits: Boolean get() = title.isNotEmpty() || address.isNotEmpty() || description.isNotEmpty()
+
+    fun useCityCenter() {
+        val center = meta.city(city) ?: return
+        lat = center.lat
+        lon = center.lon
+    }
+
+    /** Новое начало: окончание сдвигается вместе с ним, длительность сохраняется (как в iOS). */
+    fun moveStart(to: Instant) {
+        val shift = Duration.between(startsAt, to)
+        startsAt = to
+        endsAt = endsAt.plus(shift)
+    }
+
+    suspend fun submit(): Shift? {
+        if (isSubmitting) return null
+        showIssues = true
+        errorMessage = null
+        val current = draft.trimmed()
+        if (current.issues(meta, now()).isNotEmpty()) {
+            errorMessage = "Исправьте отмеченные поля."
+            return null
+        }
+        isSubmitting = true
+        try {
+            return attempt({ api.createShift(current) }) { errorMessage = it.userMessage }
+        } finally {
+            isSubmitting = false
+        }
+    }
+}
+
+/** Состав смены для работодателя: подтверждение, невыход, оценка, отмена смены. */
+class RosterModel(
+    private val api: SmenaApi,
+    shift: Shift,
+    private val rules: Rules,
+    private val now: () -> Instant = Instant::now,
+) {
+    var shift by mutableStateOf(shift)
+        private set
+    val entries = mutableStateListOf<RosterEntry>()
+    var isLoading by mutableStateOf(false)
+        private set
+    var hasLoaded by mutableStateOf(false)
+        private set
+    var errorMessage: String? by mutableStateOf(null)
+        private set
+    var busyId: Int? by mutableStateOf(null)
+        private set
+    var isCancelling by mutableStateOf(false)
+        private set
+    var notice: Notice? by mutableStateOf(null)
+
+    fun actions(entry: RosterEntry): RosterActions = RosterActions.of(entry, shift, rules, now())
+
+    val canCancelShift: Boolean get() = shift.canBeCancelledByOwner(now())
+
+    suspend fun load() {
+        isLoading = true
+        errorMessage = null
+        try {
+            val loaded = attempt({
+                coroutineScope {
+                    val detail = async { api.shift(shift.id) }
+                    val roster = async { api.roster(shift.id) }
+                    detail.await() to roster.await()
+                }
+            }) { errorMessage = it.userMessage } ?: return
+            shift = loaded.first.shift
+            entries.clear()
+            entries.addAll(loaded.second)
+        } finally {
+            isLoading = false
+            hasLoaded = true
+        }
+    }
+
+    suspend fun confirm(entry: RosterEntry) {
+        val record = perform(entry) { api.confirm(entry.id) } ?: return
+        update(entry.id) { it.copy(status = record.status) }
+        notice = Notice("Смена подтверждена — исполнителю начислена оплата.")
+    }
+
+    suspend fun markNoShow(entry: RosterEntry) {
+        val record = perform(entry) { api.markNoShow(entry.id) } ?: return
+        update(entry.id) { it.copy(status = record.status) }
+        notice = Notice("Невыход отмечен.", Notice.Style.INFO)
+    }
+
+    suspend fun rate(entry: RosterEntry, score: Int) {
+        perform(entry) { api.rate(entry.id, score) } ?: return
+        update(entry.id) { it.copy(rated = true) }
+        notice = Notice("Оценка сохранена.")
+    }
+
+    /** Отменяет смену; записанным исполнителям придёт уведомление в Telegram. */
+    suspend fun cancelShift(): ShiftCancellation? {
+        if (isCancelling) return null
+        isCancelling = true
+        try {
+            val result = attempt({ api.cancelShift(shift.id) }) { notice = Notice.error(it) } ?: return null
+            shift = result.shift
+            val updated = entries.map { if (it.status.isActive) it.copy(status = BookingStatus.SHIFT_CANCELLED) else it }
+            entries.clear()
+            entries.addAll(updated)
+            notice = Notice(
+                if (result.notified > 0) {
+                    "Смена отменена. Уведомили ${Format.count(result.notified, "исполнителя", "исполнителей", "исполнителей")}."
+                } else {
+                    "Смена отменена."
+                },
+                Notice.Style.INFO,
+            )
+            return result
+        } finally {
+            isCancelling = false
+        }
+    }
+
+    private suspend fun <T> perform(entry: RosterEntry, operation: suspend () -> T): T? {
+        if (busyId != null) return null
+        busyId = entry.id
+        try {
+            return attempt(operation) { notice = Notice.error(it) }
+        } finally {
+            busyId = null
+        }
+    }
+
+    private fun update(id: Int, change: (RosterEntry) -> RosterEntry) {
+        val index = entries.indexOfFirst { it.id == id }
+        if (index >= 0) entries[index] = change(entries[index])
+    }
+}
