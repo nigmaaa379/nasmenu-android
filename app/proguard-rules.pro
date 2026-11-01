@@ -1,3 +1,24 @@
-# Имена классов сохраняем: в приложении нет секретов, а стек вызовов в отчётах об ошибках
-# остаётся читаемым без файла mapping.
--dontobfuscate
+# kotlinx.serialization: сохраняем сгенерированные сериализаторы моделей API.
+-keepattributes *Annotation*, InnerClasses, Signature, EnclosingMethod
+-dontnote kotlinx.serialization.**
+-keepclassmembers class ru.nasmenu.core.** {
+    *** Companion;
+}
+-keepclasseswithmembers class ru.nasmenu.core.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class ru.nasmenu.core.**$$serializer { *; }
+
+# OkHttp
+-dontwarn okhttp3.internal.platform.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+
+# osmdroid
+-dontwarn org.osmdroid.**
+-keep class org.osmdroid.** { *; }
+
+# Tink (security-crypto)
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn javax.annotation.**

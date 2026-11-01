@@ -1,10 +1,9 @@
-name: Android CI
+name: Android
 
 on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch:
 
 concurrency:
   group: android-${{ github.ref }}
@@ -13,39 +12,32 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      # Имена тестов на кириллице — без UTF-8 компилятор не сможет записать class-файлы.
-      LC_ALL: C.UTF-8
-      LANG: C.UTF-8
-      GRADLE_OPTS: -Dfile.encoding=UTF-8
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
-      - name: JDK 21
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
 
-      - name: Gradle 8.11.1
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.11.1
 
-      - name: Тесты (ядро + Robolectric UI + снимки экранов)
-        run: gradle --no-daemon :core:test :app:testDebugUnitTest
+      - name: Тесты (логика, демо-API, экраны)
+        run: gradle :core:test :app:testDebugUnitTest --console=plain
 
-      - name: Android Lint
-        run: gradle --no-daemon :app:lintDebug
+      - name: Lint
+        run: gradle :app:lintDebug --console=plain
 
-      - name: Сборка release APK (R8)
-        run: gradle --no-daemon :app:assembleRelease
+      - name: Релизная сборка
         env:
           NASMENU_KEYSTORE_B64: ${{ secrets.NASMENU_KEYSTORE_B64 }}
           NASMENU_KEYSTORE_PASSWORD: ${{ secrets.NASMENU_KEYSTORE_PASSWORD }}
           NASMENU_KEY_ALIAS: ${{ secrets.NASMENU_KEY_ALIAS }}
           NASMENU_KEY_PASSWORD: ${{ secrets.NASMENU_KEY_PASSWORD }}
+        run: gradle :app:assembleRelease --console=plain
 
       - name: APK
         uses: actions/upload-artifact@v4
@@ -58,16 +50,14 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: screenshots
-          path: app/build/outputs/roborazzi/
+          path: app/build/outputs/roborazzi/*.png
           if-no-files-found: ignore
 
-      - name: Отчёты тестов и lint
-        if: always()
+      - name: Отчёты
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: reports
           path: |
-            core/build/reports/tests/
-            app/build/reports/tests/
-            app/build/reports/lint-results-debug.html
-          if-no-files-found: ignore
+            app/build/reports
+            core/build/reports

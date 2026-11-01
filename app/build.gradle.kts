@@ -1,4 +1,3 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.util.Base64
 
 plugins {
@@ -7,19 +6,37 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-/**
- * Общий отладочный ключ лежит в репозитории текстом (base64), чтобы сборки с любого
- * компьютера и из GitHub Actions ставились поверх друг друга. Для публикации в магазине
- * задайте свой ключ через переменные окружения NASMENU_KEYSTORE_* (см. README).
- */
-fun decodeKeystore(b64: String, name: String): File {
-    val out = layout.buildDirectory.file("signing/$name").get().asFile
-    out.parentFile.mkdirs()
-    out.writeBytes(Base64.getMimeDecoder().decode(b64.trim()))
-    return out
+/** Ключи подписи хранятся текстом (base64): в репозитории нет бинарных файлов. */
+fun decodeKeystore(base64: String, name: String): File {
+    val file = layout.buildDirectory.file("signing/$name").get().asFile
+    file.parentFile.mkdirs()
+    file.writeBytes(Base64.getMimeDecoder().decode(base64.trim()))
+    return file
 }
 
-val releaseKeystoreB64: String? = System.getenv("NASMENU_KEYSTORE_B64")?.takeIf { it.isNotBlank() }
+/** Шрифт Martian Mono лежит в `src/main/fonts` как base64 и раскодируется в ресурсы `font/` при сборке. */
+abstract class DecodeFonts : DefaultTask() {
+    @get:InputDirectory
+    abstract val source: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun decode() {
+        val out = outputDir.get().asFile.resolve("font")
+        out.deleteRecursively()
+        out.mkdirs()
+        source.get().asFile.listFiles { f -> f.name.endsWith(".ttf.b64") }.orEmpty().forEach { f ->
+            out.resolve(f.name.removeSuffix(".b64")).writeBytes(Base64.getMimeDecoder().decode(f.readText().trim()))
+        }
+    }
+}
+
+val decodeFonts = tasks.register<DecodeFonts>("decodeFonts") {
+    source.set(layout.projectDirectory.dir("src/main/fonts"))
+    outputDir.set(layout.buildDirectory.dir("generated/fonts/res"))
+}
 
 android {
     namespace = "ru.nasmenu.app"
@@ -29,8 +46,9 @@ android {
         applicationId = "ru.nasmenu.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
+        versionCode = 2
         versionName = "1.0.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -40,12 +58,20 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
-        if (releaseKeystoreB64 != null) {
-            create("release") {
-                storeFile = decodeKeystore(releaseKeystoreB64, "release.keystore")
+        create("release") {
+            val keystore = System.getenv("NASMENU_KEYSTORE_B64")
+            if (!keystore.isNullOrBlank()) {
+                storeFile = decodeKeystore(keystore, "release.keystore")
                 storePassword = System.getenv("NASMENU_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("NASMENU_KEY_ALIAS")
                 keyPassword = System.getenv("NASMENU_KEY_PASSWORD")
+            } else {
+                // Без секретов CI релизная сборка подписывается отладочным ключом — только для проверки.
+                val debug = getByName("debug")
+                storeFile = debug.storeFile
+                storePassword = debug.storePassword
+                keyAlias = debug.keyAlias
+                keyPassword = debug.keyPassword
             }
         }
     }
@@ -54,12 +80,15 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            // Эмулятор Android видит компьютер разработчика по адресу 10.0.2.2.
+            buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:8080\"")
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
+            buildConfigField("String", "API_BASE_URL", "\"https://api.nasmenu.ru\"")
         }
     }
 
@@ -74,21 +103,18 @@ android {
     }
 
     packaging {
-        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/versions/9/previous-compilation-data.bin")
     }
 
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
-            all {
-                it.maxHeapSize = "2g"
-                it.systemProperty("robolectric.logging.enabled", "false")
-                it.systemProperty("roborazzi.test.record", "true")
-                it.systemProperty("roborazzi.record.filePathStrategy", "relativePathFromRoborazziContextOutputDirectory")
-                it.testLogging {
-                    events("failed")
-                    exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
-                }
+            all { test ->
+                test.maxHeapSize = "1536m"
+                test.systemProperty("robolectric.logging", "stderr")
+                test.systemProperty("robolectric.logging.enabled", "false")
+                test.systemProperty("roborazzi.test.record", "true")
+                test.systemProperty("roborazzi.record.filePathStrategy", "relativePathFromRoborazziContextOutputDirectory")
             }
         }
     }
@@ -102,21 +128,25 @@ android {
 
 kotlin {
     compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_17)
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.res?.addGeneratedSourceDirectory(decodeFonts, DecodeFonts::outputDir)
     }
 }
 
 dependencies {
     implementation(project(":core"))
-    implementation(libs.sqldelight.android.driver)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
-    implementation(libs.androidx.lifecycle.process)
-    implementation(libs.androidx.navigation.compose)
-    implementation(libs.androidx.work.runtime)
+    implementation(libs.androidx.security.crypto)
+    implementation(libs.osmdroid)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)
@@ -127,14 +157,12 @@ dependencies {
     debugImplementation(libs.compose.ui.test.manifest)
 
     testImplementation(libs.junit)
-    testImplementation(kotlin("test-junit"))
-    testImplementation(libs.robolectric)
-    testImplementation(libs.androidx.test.core)
-    testImplementation(libs.androidx.test.ext.junit)
-    testImplementation(libs.androidx.work.testing)
     testImplementation(libs.kotlinx.coroutines.test)
-    testImplementation(platform(libs.compose.bom))
-    testImplementation(libs.compose.ui.test.junit4)
+    testImplementation(libs.robolectric)
     testImplementation(libs.roborazzi)
     testImplementation(libs.roborazzi.compose)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.androidx.test.ext.junit)
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
 }
