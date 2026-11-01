@@ -1,10 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">НаСмену</string>
-    <string name="channel_shifts">Смены и напоминания</string>
-    <string name="channel_shifts_desc">Напоминания о сменах, отметки, подтверждения и отмены</string>
-    <string name="channel_money">Выплаты</string>
-    <string name="channel_money_desc">Начисления и переводы по СБП</string>
-    <string name="channel_news">Новые смены</string>
-    <string name="channel_news_desc">Новые смены в вашем городе</string>
 </resources>

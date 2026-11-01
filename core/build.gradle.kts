@@ -1,8 +1,9 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
+/** SmenaKit для Android: модели, правила, клиент API и демо-сервер. Чистый Kotlin/JVM — тестируется без эмулятора. */
 plugins {
     alias(libs.plugins.kotlin.jvm)
-    alias(libs.plugins.sqldelight)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 java {
@@ -13,28 +14,18 @@ java {
 kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
-        allWarningsAsErrors.set(true)
-    }
-}
-
-sqldelight {
-    databases {
-        create("NaSmenuDb") {
-            packageName.set("ru.nasmenu.core.db")
-            // Диалект SQLite 3.18 = Android 8.0 (minSdk 26): запросы, которых нет на старых
-            // устройствах, просто не скомпилируются.
-            dialect(libs.sqldelight.dialect318)
-        }
     }
 }
 
 dependencies {
-    api(libs.sqldelight.runtime)
     api(libs.kotlinx.coroutines.core)
+    api(libs.kotlinx.serialization.json)
+    implementation(libs.okhttp)
 
-    testImplementation(libs.junit)
     testImplementation(kotlin("test-junit"))
-    testImplementation(libs.sqldelight.jdbc.driver)
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.okhttp.mockwebserver)
 }
 
 tasks.test {

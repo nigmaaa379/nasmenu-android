@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="cobalt">#2443E3</color>
-    <color name="window_bg">#F5F6F3</color>
+    <color name="ground">#2443E3</color>
+    <color name="paper">#F5F6F3</color>
+    <color name="pink">#FF4F8B</color>
+    <color name="marker_ink">#17181C</color>
 </resources>
