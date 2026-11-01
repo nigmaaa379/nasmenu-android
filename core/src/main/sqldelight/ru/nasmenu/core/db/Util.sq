@@ -1,6 +1,0 @@
--- Вызывать только внутри транзакции: так запрос идёт в то же соединение, что и запись.
-changes:
-SELECT changes();
-
-lastInsertRowId:
-SELECT last_insert_rowid();
