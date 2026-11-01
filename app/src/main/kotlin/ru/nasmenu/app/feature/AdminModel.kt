@@ -2,15 +2,18 @@ package ru.nasmenu.app.feature
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import ru.nasmenu.core.domain.Format
+import ru.nasmenu.core.domain.summary
+import ru.nasmenu.core.model.AdminDispute
 import ru.nasmenu.core.model.AdminPayout
 import ru.nasmenu.core.model.AdminStats
 import ru.nasmenu.core.model.AdminUser
+import ru.nasmenu.core.model.DisputeScope
 import ru.nasmenu.core.model.PendingPayouts
 import ru.nasmenu.core.net.SmenaApi
 import ru.nasmenu.core.net.userMessage
@@ -22,6 +25,8 @@ class AdminModel(private val api: SmenaApi) {
     val employers = mutableStateListOf<AdminUser>()
     var payouts by mutableStateOf(PendingPayouts(emptyList(), 0, 0))
         private set
+    /** Открытые споры: деньги по записи заморожены до решения. */
+    val disputes = mutableStateListOf<AdminDispute>()
     var isLoading by mutableStateOf(false)
         private set
     var errorMessage: String? by mutableStateOf(null)
@@ -39,13 +44,16 @@ class AdminModel(private val api: SmenaApi) {
                     val s = async { api.adminStats() }
                     val e = async { api.pendingEmployers() }
                     val p = async { api.pendingPayouts() }
-                    Triple(s.await(), e.await(), p.await())
+                    val d = async { api.adminDisputes(DisputeScope.OPEN) }
+                    Loaded(s.await(), e.await(), p.await(), d.await().items)
                 }
             }) { errorMessage = it.userMessage } ?: return
-            stats = loaded.first
+            stats = loaded.stats
             employers.clear()
-            employers.addAll(loaded.second)
-            payouts = loaded.third
+            employers.addAll(loaded.employers)
+            payouts = loaded.payouts
+            disputes.clear()
+            disputes.addAll(loaded.disputes)
         } finally {
             isLoading = false
         }
@@ -86,7 +94,24 @@ class AdminModel(private val api: SmenaApi) {
         refreshStats()
     }
 
+    /** Решение спора: сколько из оплаты смены получает исполнитель, остальное вернётся работодателю. */
+    suspend fun resolve(dispute: AdminDispute, workerAmount: Int, comment: String): Boolean {
+        val resolved = perform("dispute-${dispute.id}") { api.resolveDispute(dispute.id, workerAmount, comment) } ?: return false
+        disputes.removeAll { it.id == dispute.id }
+        notice = Notice(resolved.dispute.summary(resolved.shift.pay) + ".")
+        refreshStats()
+        runCatching { api.pendingPayouts() }.getOrNull()?.let { payouts = it }
+        return true
+    }
+
     fun isBusy(key: String): Boolean = key in busyIds
+
+    private data class Loaded(
+        val stats: AdminStats,
+        val employers: List<AdminUser>,
+        val payouts: PendingPayouts,
+        val disputes: List<AdminDispute>,
+    )
 
     private suspend fun refreshStats() {
         runCatching { api.adminStats() }.getOrNull()?.let { stats = it }

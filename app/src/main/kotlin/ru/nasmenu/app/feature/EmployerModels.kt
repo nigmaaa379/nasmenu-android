@@ -6,14 +6,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import ru.nasmenu.core.domain.Format
 import ru.nasmenu.core.domain.MoscowTime
 import ru.nasmenu.core.domain.RosterActions
 import ru.nasmenu.core.domain.canBeCancelledByOwner
 import ru.nasmenu.core.domain.issues
 import ru.nasmenu.core.domain.trimmed
+import ru.nasmenu.core.model.BookingRecord
 import ru.nasmenu.core.model.BookingStatus
 import ru.nasmenu.core.model.City
+import ru.nasmenu.core.model.EscrowRules
+import ru.nasmenu.core.model.EscrowStatus
+import ru.nasmenu.core.model.Funding
+import ru.nasmenu.core.model.FundingState
+import ru.nasmenu.core.model.FundingStatus
 import ru.nasmenu.core.model.Meta
 import ru.nasmenu.core.model.RosterEntry
 import ru.nasmenu.core.model.Rules
@@ -119,6 +126,14 @@ class ShiftFormModel(
 
     val hours: Double get() = max(0.0, Duration.between(startsAt, endsAt).seconds / 3600.0)
     val hourlyPay: Int get() = if (hours > 0) (pay / hours).roundToInt() else 0
+    /** Смену нужно оплатить заранее — исполнители увидят её после оплаты. */
+    val needsPrepayment: Boolean get() = meta.escrow.enabled && meta.escrow.required
+    /** Сколько внести за смену: оплата × места + комиссия сервиса. */
+    val prepaymentTotal: Int
+        get() {
+            val amount = pay * slots
+            return amount + (amount * meta.escrow.feePct / 100.0).roundToInt()
+        }
     val cityCenter: City? get() = meta.city(city)
     val hasEdits: Boolean get() = title.isNotEmpty() || address.isNotEmpty() || description.isNotEmpty()
 
@@ -159,7 +174,10 @@ class RosterModel(
     shift: Shift,
     private val rules: Rules,
     private val now: () -> Instant = Instant::now,
+    private val escrow: EscrowRules = EscrowRules(),
 ) {
+    /** Через сколько часов после конца смены оплата уходит исполнителю без подтверждения. */
+    val autoReleaseH: Int get() = escrow.autoReleaseH
     var shift by mutableStateOf(shift)
         private set
     val entries = mutableStateListOf<RosterEntry>()
@@ -176,6 +194,19 @@ class RosterModel(
     var notice: Notice? by mutableStateOf(null)
 
     fun actions(entry: RosterEntry): RosterActions = RosterActions.of(entry, shift, rules, now())
+
+    /** Идёт создание платежа или проверка статуса оплаты. */
+    var isFunding by mutableStateOf(false)
+        private set
+    /** Страница оплаты у платёжного партнёра — экран открывает её в браузере и сбрасывает. */
+    var paymentUrl: String? by mutableStateOf(null)
+
+    val funding: Funding? get() = shift.funding
+
+    /** Оплату можно внести, пока смена открыта и не началась. */
+    val canPay: Boolean
+        get() = funding?.let { it.status == FundingStatus.UNFUNDED || it.status == FundingStatus.PENDING } == true &&
+            shift.canBeCancelledByOwner(now())
 
     val canCancelShift: Boolean get() = shift.canBeCancelledByOwner(now())
 
@@ -201,13 +232,79 @@ class RosterModel(
 
     suspend fun confirm(entry: RosterEntry) {
         val record = perform(entry) { api.confirm(entry.id) } ?: return
-        update(entry.id) { it.copy(status = record.status) }
-        notice = Notice("Смена подтверждена — исполнителю начислена оплата.")
+        update(entry.id) { it.with(record) }
+        val escrow = record.escrow
+        notice = when {
+            escrow?.status == EscrowStatus.PAID -> Notice("Смена подтверждена — ${Format.money(escrow.amount)} отправлены исполнителю по СБП.")
+            escrow?.payoutError != null -> Notice("Смена подтверждена. Выплата задерживается: ${escrow.payoutError}.", Notice.Style.INFO)
+            escrow != null -> Notice("Смена подтверждена — выплата исполнителю в пути.")
+            else -> Notice("Смена подтверждена — исполнителю начислена оплата.")
+        }
+    }
+
+    /** Спор по записи: оплата замораживается до решения поддержки. */
+    suspend fun openDispute(entry: RosterEntry, reason: String, comment: String): Boolean {
+        val opened = perform(entry) { api.openDispute(entry.id, reason, comment) } ?: return false
+        update(entry.id) {
+            it.copy(status = opened.bookingStatus, dispute = opened.dispute, escrow = opened.escrow ?: it.escrow, canDispute = opened.canDispute)
+        }
+        notice = Notice("Спор открыт. Оплата заморожена — поддержка свяжется с вами и исполнителем.", Notice.Style.INFO)
+        return true
+    }
+
+    /** Создать оплату смены. Ссылку на страницу оплаты экран откроет в браузере. */
+    suspend fun startFunding() {
+        if (isFunding) return
+        isFunding = true
+        try {
+            val state = attempt({ api.startFunding(shift.id) }) { notice = Notice.error(it) } ?: return
+            apply(state)
+            when (state.funding.status) {
+                FundingStatus.PENDING -> paymentUrl = state.funding.confirmationUrl
+                FundingStatus.FUNDED -> notice = Notice("Смена оплачена — теперь её видят исполнители.")
+                else -> Unit
+            }
+        } finally {
+            isFunding = false
+        }
+    }
+
+    /**
+     * Проверить оплату после возврата из браузера: платёжный партнёр подтверждает платёж с задержкой,
+     * поэтому опрашиваем статус, пока он «ожидает оплаты» (до [attempts] раз).
+     */
+    suspend fun refreshFunding(attempts: Int = 10, intervalMs: Long = 3_000) {
+        if (isFunding || funding?.status != FundingStatus.PENDING) return
+        isFunding = true
+        try {
+            repeat(attempts) { index ->
+                val state = attempt({ api.funding(shift.id) }) { notice = Notice.error(it) } ?: return
+                apply(state)
+                when (state.funding.status) {
+                    FundingStatus.PENDING -> if (index < attempts - 1) delay(intervalMs)
+                    FundingStatus.FUNDED -> {
+                        notice = Notice("Оплата прошла — смена опубликована для исполнителей.")
+                        return
+                    }
+                    FundingStatus.UNFUNDED -> {
+                        notice = Notice("Оплата не прошла или отменена. Попробуйте ещё раз.", Notice.Style.ERROR)
+                        return
+                    }
+                    FundingStatus.SETTLED -> return
+                }
+            }
+        } finally {
+            isFunding = false
+        }
+    }
+
+    private fun apply(state: FundingState) {
+        shift = state.shift.copy(funding = state.funding)
     }
 
     suspend fun markNoShow(entry: RosterEntry) {
         val record = perform(entry) { api.markNoShow(entry.id) } ?: return
-        update(entry.id) { it.copy(status = record.status) }
+        update(entry.id) { it.with(record) }
         notice = Notice("Невыход отмечен.", Notice.Style.INFO)
     }
 
@@ -250,6 +347,10 @@ class RosterModel(
             busyId = null
         }
     }
+
+    private fun RosterEntry.with(record: BookingRecord) = copy(
+        status = record.status, escrow = record.escrow, dispute = record.dispute, canDispute = record.canDispute,
+    )
 
     private fun update(id: Int, change: (RosterEntry) -> RosterEntry) {
         val index = entries.indexOfFirst { it.id == id }

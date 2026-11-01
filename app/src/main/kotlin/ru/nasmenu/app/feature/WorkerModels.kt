@@ -8,8 +8,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import ru.nasmenu.core.domain.Bookability
 import ru.nasmenu.core.domain.BookingActions
-import ru.nasmenu.core.domain.Validation
 import ru.nasmenu.core.domain.Checked
+import ru.nasmenu.core.domain.Validation
 import ru.nasmenu.core.model.Booking
 import ru.nasmenu.core.model.BookingCancellation
 import ru.nasmenu.core.model.CheckInProof
@@ -242,6 +242,17 @@ class MyBookingsModel(
         notice = Notice("Спасибо за оценку!")
     }
 
+    /** Спор по смене: оплата замораживается до решения поддержки. */
+    suspend fun openDispute(booking: Booking, reason: String, comment: String): Boolean {
+        val opened = perform(booking) { api.openDispute(booking.id, reason, comment) } ?: return false
+        apply(booking.copy(record = booking.record.copy(
+            status = opened.bookingStatus, dispute = opened.dispute, escrow = opened.escrow ?: booking.record.escrow,
+            canDispute = opened.canDispute,
+        )))
+        notice = Notice("Спор открыт. Оплата заморожена — поддержка разберётся и сообщит решение в Telegram.", Notice.Style.INFO)
+        return true
+    }
+
     private suspend fun <T> perform(booking: Booking, operation: suspend () -> T): T? {
         if (busyId != null) return null
         busyId = booking.id
@@ -315,6 +326,10 @@ class EarningsModel(private val api: SmenaApi, private val onProfileChange: (Me)
             bankDraft = me.profile?.payoutBank ?: ""
             earnings = earnings?.copy(payoutBank = me.profile?.payoutBank)
             notice = Notice(if (value.isEmpty()) "Банк для выплат удалён." else "Банк для выплат сохранён.")
+            // Задержанные выплаты по оплаченным сменам уходят, как только указан банк.
+            if (value.isNotEmpty() && earnings?.recent?.any { it.error != null } == true) {
+                attempt({ api.earnings() }) {}?.let { earnings = it }
+            }
             return true
         } finally {
             isSavingBank = false

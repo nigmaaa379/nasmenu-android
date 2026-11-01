@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Construction
+import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.CurrencyRuble
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.EventBusy
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.FormatListNumbered
+import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.HourglassEmpty
@@ -56,6 +58,7 @@ import androidx.compose.material.icons.filled.TheaterComedy
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material.icons.filled.Work
@@ -104,6 +107,10 @@ object SIcons {
     val person = Icons.Filled.Person
     val document = Icons.Filled.Description
     val bank = Icons.Filled.AccountBalance
+    /** Безопасная сделка: «Оплата гарантирована». */
+    val shield = Icons.Filled.VerifiedUser
+    val dispute = Icons.Filled.Gavel
+    val card = Icons.Filled.CreditCard
     val listNumber = Icons.Filled.FormatListNumbered
     val ruble = Icons.Filled.CurrencyRuble
     val plus = Icons.Filled.Add

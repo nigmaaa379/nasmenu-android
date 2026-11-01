@@ -121,6 +121,7 @@ fun ShiftCard(shift: Shift, now: Instant, onClick: () -> Unit) {
         TitleBlock(shift.category, shift.title, subtitle)
         LeaderRow(Format.shiftWhen(shift.startsAt, shift.endsAt, now), Format.hours(shift.hours), icon = SIcons.clock)
         AddressRow(shift.address)
+        if (shift.funded) GuaranteedBadge()
         DashedDivider()
         FitsRow(
             first = { MarkedText(Format.money(shift.pay), TextRole.TOTAL) },
