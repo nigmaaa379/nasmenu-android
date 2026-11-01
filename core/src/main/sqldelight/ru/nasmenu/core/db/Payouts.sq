@@ -1,0 +1,33 @@
+insertOrIgnore:
+INSERT OR IGNORE INTO payouts (booking_id, worker_id, amount, created_at) VALUES (?, ?, ?, ?);
+
+byId:
+SELECT * FROM payouts WHERE id = ?;
+
+byBooking:
+SELECT * FROM payouts WHERE booking_id = ?;
+
+forWorker:
+SELECT * FROM payouts WHERE worker_id = ? ORDER BY created_at DESC, id DESC LIMIT ?;
+
+pending:
+SELECT * FROM payouts WHERE status = 'pending' ORDER BY created_at DESC, id DESC LIMIT ?;
+
+markPaid:
+UPDATE payouts SET status = 'paid', paid_at = ?, paid_by = ? WHERE id = ? AND status = 'pending';
+
+earnings:
+SELECT COALESCE(SUM(CASE WHEN status = 'pending' THEN amount ELSE 0 END), 0) AS pending,
+       COALESCE(SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END), 0) AS paid,
+       COALESCE(SUM(CASE WHEN created_at >= :monthStart THEN amount ELSE 0 END), 0) AS month,
+       COUNT(*) AS completed
+FROM payouts WHERE worker_id = :workerId;
+
+pendingSummary:
+SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS total FROM payouts WHERE status = 'pending';
+
+countPendingForWorker:
+SELECT COUNT(*) FROM payouts WHERE worker_id = ? AND status = 'pending';
+
+paidSince:
+SELECT COALESCE(SUM(amount), 0) FROM payouts WHERE status = 'paid' AND paid_at >= ?;

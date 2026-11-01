@@ -1,0 +1,5 @@
+insertOrIgnore:
+INSERT OR IGNORE INTO ratings (booking_id, from_id, to_id, score, created_at) VALUES (?, ?, ?, ?, ?);
+
+countFrom:
+SELECT COUNT(*) FROM ratings WHERE booking_id = ? AND from_id = ?;

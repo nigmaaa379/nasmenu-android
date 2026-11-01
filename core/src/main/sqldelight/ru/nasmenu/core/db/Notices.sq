@@ -1,0 +1,15 @@
+insert:
+INSERT INTO notices (user_id, kind, title, body, shift_id, booking_id, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?);
+
+byId:
+SELECT * FROM notices WHERE id = ?;
+
+forUser:
+SELECT * FROM notices WHERE user_id = ? ORDER BY id DESC LIMIT 100;
+
+unreadCount:
+SELECT COUNT(*) FROM notices WHERE user_id = ? AND is_read = 0;
+
+markAllRead:
+UPDATE notices SET is_read = 1 WHERE user_id = ? AND is_read = 0;

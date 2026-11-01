@@ -1,0 +1,89 @@
+insert:
+INSERT INTO bookings (shift_id, worker_id, status, created_at) VALUES (?, ?, 'booked', ?);
+
+byId:
+SELECT * FROM bookings WHERE id = ?;
+
+countCounted:
+SELECT COUNT(*) FROM bookings
+WHERE shift_id = ? AND status IN ('booked', 'checked_in', 'checked_out', 'completed');
+
+countDuplicate:
+SELECT COUNT(*) FROM bookings
+WHERE shift_id = ? AND worker_id = ? AND status IN ('booked', 'checked_in', 'checked_out', 'completed');
+
+currentForWorkerAndShift:
+SELECT * FROM bookings
+WHERE shift_id = ? AND worker_id = ?
+ORDER BY id DESC
+LIMIT 1;
+
+overlap:
+SELECT s.title FROM bookings b JOIN shifts s ON s.id = b.shift_id
+WHERE b.worker_id = :workerId AND b.status IN ('booked', 'checked_in', 'checked_out')
+  AND s.starts_at < :endsAt AND s.ends_at > :startsAt
+LIMIT 1;
+
+transition:
+UPDATE bookings SET status = :to WHERE id = :id AND status IN :from;
+
+checkIn:
+UPDATE bookings SET status = 'checked_in', checkin_at = ? WHERE id = ? AND status = 'booked';
+
+checkOut:
+UPDATE bookings SET status = 'checked_out', checkout_at = ? WHERE id = ? AND status = 'checked_in';
+
+cancel:
+UPDATE bookings SET status = :status, cancelled_at = :now WHERE id = :id AND status = 'booked';
+
+bookedWorkerIds:
+SELECT worker_id FROM bookings WHERE shift_id = ? AND status = 'booked';
+
+cancelForShift:
+UPDATE bookings SET status = 'shift_cancelled', cancelled_at = ? WHERE shift_id = ? AND status = 'booked';
+
+activeForWorker:
+SELECT b.* FROM bookings b JOIN shifts s ON s.id = b.shift_id
+WHERE b.worker_id = ? AND b.status IN ('booked', 'checked_in', 'checked_out')
+ORDER BY s.starts_at, b.id
+LIMIT ?;
+
+historyForWorker:
+SELECT b.* FROM bookings b JOIN shifts s ON s.id = b.shift_id
+WHERE b.worker_id = ? AND b.status NOT IN ('booked', 'checked_in', 'checked_out')
+ORDER BY s.starts_at DESC, b.id DESC
+LIMIT ?;
+
+roster:
+SELECT * FROM bookings
+WHERE shift_id = ? AND status IN ('booked', 'checked_in', 'checked_out', 'completed', 'no_show')
+ORDER BY id;
+
+dueReminders:
+SELECT b.id FROM bookings b JOIN shifts s ON s.id = b.shift_id
+WHERE b.status = 'booked' AND b.reminded = 0 AND s.status = 'open'
+  AND s.starts_at > :now AND s.starts_at <= :soon
+ORDER BY s.starts_at, b.id;
+
+claimReminder:
+UPDATE bookings SET reminded = 1 WHERE id = ? AND reminded = 0;
+
+dueNoShows:
+SELECT b.id FROM bookings b JOIN shifts s ON s.id = b.shift_id
+WHERE b.status = 'booked' AND s.status = 'open' AND s.starts_at <= ?
+ORDER BY b.id;
+
+dueAutoConfirm:
+SELECT b.id FROM bookings b JOIN shifts s ON s.id = b.shift_id
+WHERE b.status IN ('checked_in', 'checked_out') AND s.ends_at <= ?
+ORDER BY b.id;
+
+countActiveForWorker:
+SELECT COUNT(*) FROM bookings WHERE worker_id = ? AND status IN ('booked', 'checked_in', 'checked_out');
+
+statusCountsSince:
+SELECT status, COUNT(*) AS n FROM bookings WHERE created_at >= ? GROUP BY status;
+
+upcomingBookedForWorker:
+SELECT b.id, s.starts_at FROM bookings b JOIN shifts s ON s.id = b.shift_id
+WHERE b.worker_id = ? AND b.status = 'booked' AND s.status = 'open' AND s.starts_at > ?;

@@ -1,0 +1,46 @@
+insert:
+INSERT INTO shifts (employer_id, title, category, region, city, address, lat, lon,
+                    starts_at, ends_at, pay, slots, description, checkin_code, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+byId:
+SELECT * FROM shiftView WHERE id = ?;
+
+listOpen:
+SELECT * FROM shiftView
+WHERE status = 'open' AND city = :city AND starts_at > :now AND booked < slots
+ORDER BY starts_at, id
+LIMIT :limit OFFSET :offset;
+
+listOpenByCategory:
+SELECT * FROM shiftView
+WHERE status = 'open' AND city = :city AND category = :category AND starts_at > :now AND booked < slots
+ORDER BY starts_at, id
+LIMIT :limit OFFSET :offset;
+
+forEmployerUpcoming:
+SELECT * FROM shiftView
+WHERE employer_id = :employerId AND status = 'open' AND ends_at > :since
+ORDER BY starts_at, id
+LIMIT 100;
+
+forEmployerAll:
+SELECT * FROM shiftView
+WHERE employer_id = :employerId
+ORDER BY starts_at DESC, id DESC
+LIMIT 100;
+
+setStatusFromOpen:
+UPDATE shifts SET status = ? WHERE id = ? AND status = 'open';
+
+closeFinished:
+UPDATE shifts SET status = 'closed'
+WHERE status = 'open' AND ends_at <= ?
+  AND NOT EXISTS (SELECT 1 FROM bookings b WHERE b.shift_id = shifts.id
+                  AND b.status IN ('booked', 'checked_in', 'checked_out'));
+
+countOpenForEmployer:
+SELECT COUNT(*) FROM shifts WHERE employer_id = ? AND status = 'open';
+
+countOpenFuture:
+SELECT COUNT(*) FROM shifts WHERE status = 'open' AND starts_at > ?;
