@@ -154,6 +154,22 @@ class SmenaClient(
 
     override suspend fun earnings(): Earnings = send("GET", "/me/earnings", ser = Earnings.serializer())
 
+    // Безопасная сделка
+
+    override suspend fun funding(shiftId: Int): FundingState = fundingState(dataObject(raw("GET", "/shifts/$shiftId/funding")))
+
+    override suspend fun startFunding(shiftId: Int): FundingState =
+        fundingState(dataObject(raw("POST", "/shifts/$shiftId/funding")))
+
+    override suspend fun openDispute(bookingId: Int, reason: String, comment: String): DisputeOpened =
+        send("POST", "/bookings/$bookingId/dispute",
+            body = buildJsonObject { put("reason", reason); put("comment", comment) }, ser = DisputeOpened.serializer())
+
+    private fun fundingState(data: JsonObject): FundingState = FundingState(
+        funding = decodeElement(data, Funding.serializer()),
+        shift = decodeElement(data["shift"], Shift.serializer()),
+    )
+
     // Администратор
 
     override suspend fun adminStats(): AdminStats {
@@ -180,6 +196,29 @@ class SmenaClient(
     }
 
     override suspend fun markPayoutPaid(id: Int): AdminPayout = send("POST", "/admin/payouts/$id/mark-paid", ser = AdminPayout.serializer())
+
+    override suspend fun adminDisputes(scope: DisputeScope): AdminDisputes {
+        val root = parse(raw("GET", "/admin/disputes", query = listOf("status" to scope.wire)))
+        val items = try {
+            root["data"]!!.jsonArray.map { adminDispute(it.jsonObject) }
+        } catch (e: ApiError) {
+            throw e
+        } catch (e: Exception) {
+            throw ApiError.Decoding(e.toString())
+        }
+        val open = (root["meta"] as? JsonObject)?.get("open")?.toString()?.toIntOrNull()
+        return AdminDisputes(items, open ?: items.count { it.dispute.status == DisputeStatus.OPEN })
+    }
+
+    override suspend fun resolveDispute(id: Int, workerAmount: Int, comment: String): AdminDispute =
+        adminDispute(dataObject(raw("POST", "/admin/disputes/$id/resolve",
+            body = buildJsonObject { put("worker_amount", workerAmount); put("comment", comment) })))
+
+    private fun adminDispute(obj: JsonObject): AdminDispute {
+        val dispute = decodeElement(obj, Dispute.serializer())
+        val parts = decodeElement(obj, AdminDisputeParts.serializer())
+        return AdminDispute(dispute, parts.booking, parts.shift, parts.worker, parts.employer)
+    }
 
     // Транспорт
 
