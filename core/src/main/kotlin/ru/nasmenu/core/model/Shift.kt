@@ -44,6 +44,10 @@ data class Shift(
     val employer: EmployerSummary? = null,
     /** Код отметки прихода — приходит только владельцу смены. */
     val checkinCode: String? = null,
+    /** «Оплата гарантирована»: работодатель внёс оплату до начала смены. */
+    val funded: Boolean = false,
+    /** Статус оплаты — только владельцу смены, если подключена безопасная сделка. */
+    val funding: Funding? = null,
 ) {
     /** Оплата за час — для сравнения смен разной длины. */
     val hourlyPay: Int get() = if (hours > 0) (pay / hours).roundToInt() else pay

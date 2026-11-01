@@ -25,6 +25,8 @@ data class Payout(
     @Serializable(InstantSerializer::class) val createdAt: Instant,
     @Serializable(InstantSerializer::class) val paidAt: Instant? = null,
     val shift: PayoutShift,
+    /** Почему автоматическая выплата ещё не прошла (например, не указан банк). */
+    val error: String? = null,
 )
 
 /** Заработок исполнителя: начислено к выплате, выплачено, за месяц. */
@@ -37,4 +39,6 @@ data class Earnings(
     val payoutBank: String? = null,
     val payoutPhone: String,
     val recent: List<Payout>,
+    /** Оплата по предстоящим сменам, которую работодатели уже внесли. */
+    val guaranteed: Int = 0,
 )

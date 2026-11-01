@@ -4,6 +4,8 @@ import ru.nasmenu.core.domain.MoscowTime
 import ru.nasmenu.core.model.BookingRecord
 import ru.nasmenu.core.model.BookingStatus
 import ru.nasmenu.core.model.City
+import ru.nasmenu.core.model.Dispute
+import ru.nasmenu.core.model.DisputeParty
 import ru.nasmenu.core.model.EmployerSummary
 import ru.nasmenu.core.model.Me
 import ru.nasmenu.core.model.Meta
@@ -13,13 +15,20 @@ import ru.nasmenu.core.model.PayoutStatus
 import ru.nasmenu.core.model.Profile
 import ru.nasmenu.core.model.Role
 import ru.nasmenu.core.model.Shift
+import ru.nasmenu.core.model.ShiftStatus
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
 
-internal data class DemoShift(val shift: Shift, val ownerId: Long, val extraBooked: Int = 0)
+internal data class DemoShift(
+    val shift: Shift,
+    val ownerId: Long,
+    val extraBooked: Int = 0,
+    /** Когда работодатель внёс оплату смены (безопасная сделка). */
+    val paidAt: Instant? = null,
+)
 
 internal data class DemoBooking(
     val record: BookingRecord,
@@ -30,7 +39,7 @@ internal data class DemoBooking(
 
 internal data class DemoPerson(val id: Long, val profile: Profile, val inn: String)
 
-internal data class DemoPayout(val payout: Payout, val workerId: Long)
+internal data class DemoPayout(val payout: Payout, val workerId: Long, val bookingId: Int? = null)
 
 /** Состояние демо-сервера: чужие работодатели, исполнители, смены во всех городах. */
 internal class DemoStore(val meta: Meta, val userId: Long) {
@@ -39,7 +48,12 @@ internal class DemoStore(val meta: Meta, val userId: Long) {
     val bookings = linkedMapOf<Int, DemoBooking>()
     val payouts = linkedMapOf<Int, DemoPayout>()
     val people = linkedMapOf<Long, DemoPerson>()
+    val disputes = linkedMapOf<Int, Dispute>()
     private var nextId = 100
+
+    companion object {
+        const val NO_BANK = "Исполнитель не указал банк для выплаты по СБП"
+    }
 
     fun makeId(): Int = ++nextId
 
@@ -153,6 +167,7 @@ internal class DemoStore(val meta: Meta, val userId: Long) {
                 shifts[shift.id] = DemoShift(shift, template.employer, taken)
             }
         }
+        seedDispute(now, today)
         for ((worker, amount, daysAgo, paid) in listOf(
             listOf(70L, 2800, 2, false), listOf(73L, 2200, 1, false), listOf(71L, 2600, 10, true),
         )) {
@@ -165,6 +180,24 @@ internal class DemoStore(val meta: Meta, val userId: Long) {
                 shift = PayoutShift(0, "Сборщик заказов на склад", created.minusSeconds(43_200)),
             ), worker as Long)
         }
+    }
+
+    /** Спор для раздела администратора: работодатель не подтверждает отработанную смену. */
+    private fun seedDispute(now: Instant, today: Instant) {
+        val city = meta.cities.firstOrNull() ?: return
+        val shift = makeShift(templates[1], city, dayHour(today, -1, 10), city.lat + 0.01, city.lon + 0.01)
+            .let { it.copy(status = ShiftStatus.CLOSED) }
+        shifts[shift.id] = DemoShift(shift, templates[1].employer, paidAt = shift.startsAt.minusSeconds(2 * 86_400))
+        val record = makeRecord(shift, BookingStatus.CHECKED_OUT, shift.startsAt.minusSeconds(86_400))
+            .copy(checkinAt = shift.startsAt.minusSeconds(420), checkoutAt = shift.endsAt)
+        bookings[record.id] = DemoBooking(record, 73)
+        val id = makeId()
+        disputes[id] = Dispute(
+            id = id, bookingId = record.id, openedBy = DisputeParty.WORKER, reason = "not_confirmed",
+            reasonTitle = "Работодатель не подтверждает смену",
+            comment = "Отработала всю смену, ушла в 18:00 с разрешения администратора, но смену не подтверждают и не отвечают на звонки.",
+            createdAt = maxOf(shift.endsAt, now.minusSeconds(3 * 3600)),
+        )
     }
 
     private fun makeShift(template: Template, city: City, start: Instant, lat: Double, lon: Double, owner: Owner? = null): Shift {
@@ -180,6 +213,7 @@ internal class DemoStore(val meta: Meta, val userId: Long) {
             pay = template.pay, slots = template.slots, description = template.description,
             employer = EmployerSummary(employer.name, employer.rating, employer.count),
             checkinCode = "%04d".format(1000 + (id * 37) % 9000),
+            funded = true,
         )
     }
 
@@ -219,7 +253,8 @@ internal class DemoStore(val meta: Meta, val userId: Long) {
                     id = id, amount = shift.pay, status = p.payout, createdAt = shift.endsAt,
                     paidAt = if (p.payout == PayoutStatus.PAID) shift.endsAt.plusSeconds(86_400) else null,
                     shift = PayoutShift(shift.id, shift.title, shift.startsAt),
-                ), userId)
+                    error = if (p.payout == PayoutStatus.PENDING) NO_BANK else null,
+                ), userId, record.id)
             }
         }
     }
@@ -257,6 +292,13 @@ internal class DemoStore(val meta: Meta, val userId: Long) {
                     record = record.copy(checkoutAt = minOf(now, shift.endsAt))
                 }
                 bookings[record.id] = DemoBooking(record, worker, ratedByEmployer = rated)
+                if (status == BookingStatus.COMPLETED) {
+                    val id = makeId()
+                    payouts[id] = DemoPayout(Payout(
+                        id = id, amount = shift.pay, status = PayoutStatus.PAID, createdAt = shift.endsAt,
+                        paidAt = shift.endsAt.plusSeconds(600), shift = PayoutShift(shift.id, shift.title, shift.startsAt),
+                    ), worker, record.id)
+                }
             }
         }
     }

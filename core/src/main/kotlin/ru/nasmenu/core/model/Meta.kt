@@ -11,6 +11,8 @@ data class Meta(
     val consentText: String,
     val timezone: String,
     val botUsername: String,
+    val escrow: EscrowRules = EscrowRules(),
+    val disputeReasons: DisputeReasons = DisputeReasons(),
 ) {
     val cities: List<City> get() = regions.flatMap { it.cities }
     fun city(named: String): City? = cities.firstOrNull { it.name == named }

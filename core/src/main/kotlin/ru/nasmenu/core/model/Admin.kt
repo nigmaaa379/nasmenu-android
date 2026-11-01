@@ -54,4 +54,5 @@ data class AdminStats(
     val payoutsPending: Int,
     @kotlinx.serialization.SerialName("payouts_paid_30d") val payoutsPaid30d: Int,
     val workersByRegion: Map<String, Int>,
+    val disputesOpen: Int = 0,
 )

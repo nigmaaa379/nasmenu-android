@@ -34,6 +34,9 @@ data class BookingRecord(
     @Serializable(InstantSerializer::class) val freeCancelUntil: Instant,
     @Serializable(InstantSerializer::class) val rateUntil: Instant,
     val rated: Boolean? = null,
+    val escrow: BookingEscrow? = null,
+    val dispute: Dispute? = null,
+    val canDispute: Boolean = false,
 )
 
 /** Запись исполнителя вместе со сменой и телефоном работодателя (пока запись активна). */
@@ -79,6 +82,9 @@ data class RosterEntry(
     @Serializable(InstantSerializer::class) val checkoutAt: Instant? = null,
     val rated: Boolean = false,
     val worker: RosterWorker,
+    val escrow: BookingEscrow? = null,
+    val dispute: Dispute? = null,
+    val canDispute: Boolean = false,
 )
 
 @Serializable

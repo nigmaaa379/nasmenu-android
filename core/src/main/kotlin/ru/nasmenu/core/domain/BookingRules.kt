@@ -3,6 +3,7 @@ package ru.nasmenu.core.domain
 import ru.nasmenu.core.model.Booking
 import ru.nasmenu.core.model.BookingRecord
 import ru.nasmenu.core.model.BookingStatus
+import ru.nasmenu.core.model.DisputeStatus
 import ru.nasmenu.core.model.Role
 import ru.nasmenu.core.model.RosterEntry
 import ru.nasmenu.core.model.Rules
@@ -89,16 +90,20 @@ data class RosterActions(
     val canMarkNoShow: Boolean,
     val canRate: Boolean,
     val noShowAvailableAt: Instant?,
+    /** Спор по смене: деньги замораживаются до решения поддержки. */
+    val canDispute: Boolean = false,
 ) {
     companion object {
         fun of(entry: RosterEntry, shift: Shift, rules: Rules, now: Instant): RosterActions {
             val windowCloses = shift.startsAt.plusSeconds(rules.checkinAfterMin * 60L)
             val rateUntil = shift.endsAt.plusSeconds(rules.ratingWindowDays * 86_400L)
             return RosterActions(
-                canConfirm = entry.status == BookingStatus.CHECKED_IN || entry.status == BookingStatus.CHECKED_OUT,
+                canConfirm = (entry.status == BookingStatus.CHECKED_IN || entry.status == BookingStatus.CHECKED_OUT) &&
+                    entry.dispute?.status != DisputeStatus.OPEN,
                 canMarkNoShow = entry.status == BookingStatus.BOOKED && now > windowCloses,
                 canRate = entry.status == BookingStatus.COMPLETED && !entry.rated && now <= rateUntil,
                 noShowAvailableAt = if (entry.status == BookingStatus.BOOKED && now <= windowCloses) windowCloses else null,
+                canDispute = entry.canDispute,
             )
         }
     }

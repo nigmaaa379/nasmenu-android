@@ -41,6 +41,14 @@ interface SmenaApi {
     suspend fun rate(bookingId: Int, score: Int): RatingResult
     suspend fun earnings(): Earnings
 
+    // Безопасная сделка
+    /** Статус оплаты смены (экран оплаты опрашивает его, пока работодатель платит в браузере). */
+    suspend fun funding(shiftId: Int): FundingState
+    /** Создать оплату смены; в ответе — ссылка на страницу оплаты или уже оплаченная смена. */
+    suspend fun startFunding(shiftId: Int): FundingState
+    /** Спор по записи: деньги замораживаются до решения поддержки. */
+    suspend fun openDispute(bookingId: Int, reason: String, comment: String): DisputeOpened
+
     // Администратор
     suspend fun adminStats(): AdminStats
     suspend fun pendingEmployers(): List<AdminUser>
@@ -49,4 +57,7 @@ interface SmenaApi {
     suspend fun setBlocked(userId: Long, blocked: Boolean): AdminUser
     suspend fun pendingPayouts(): PendingPayouts
     suspend fun markPayoutPaid(id: Int): AdminPayout
+    suspend fun adminDisputes(scope: DisputeScope): AdminDisputes
+    /** Решение спора: сколько из оплаты смены получает исполнитель (0…оплата смены). */
+    suspend fun resolveDispute(id: Int, workerAmount: Int, comment: String): AdminDispute
 }
