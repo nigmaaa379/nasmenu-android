@@ -1,14 +1,29 @@
 package ru.nasmenu.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -31,11 +46,17 @@ import ru.nasmenu.app.ui.design.ReceiptTotal
 import ru.nasmenu.app.ui.design.SIcons
 import ru.nasmenu.app.ui.design.SText
 import ru.nasmenu.app.ui.design.SectionHeading
+import ru.nasmenu.app.ui.design.SmenaButton
+import ru.nasmenu.app.ui.design.SmenaSheet
 import ru.nasmenu.app.ui.design.SmenaTextField
+import ru.nasmenu.app.ui.design.TickRow
 import ru.nasmenu.app.ui.theme.TextRole
 import ru.nasmenu.app.ui.theme.Theme
+import ru.nasmenu.core.domain.DisputeVerdict
 import ru.nasmenu.core.domain.Format
+import ru.nasmenu.core.domain.rosterTitle
 import ru.nasmenu.core.domain.title
+import ru.nasmenu.core.model.AdminDispute
 import ru.nasmenu.core.model.AdminStats
 import ru.nasmenu.core.model.BookingStatus
 import ru.nasmenu.core.net.SmenaJson
@@ -44,6 +65,7 @@ import ru.nasmenu.core.net.SmenaJson
 @Composable
 fun AdminScreen(state: MainTabsState) {
     val model = state.admin
+    var resolveTarget by remember { mutableStateOf<AdminDispute?>(null) }
     LaunchedEffect(Unit) { model.load() }
     GroundScreen(
         title = "Админ",
@@ -57,6 +79,7 @@ fun AdminScreen(state: MainTabsState) {
         when {
             stats != null -> {
                 item { StatsReceipt(stats) }
+                disputes(model) { resolveTarget = it }
                 employers(model)
                 payouts(model)
                 item { BlockCard(model) }
@@ -64,6 +87,99 @@ fun AdminScreen(state: MainTabsState) {
             error != null -> item { ErrorState(error) { model.load() } }
             else -> item { LoadingState() }
         }
+    }
+    resolveTarget?.let { dispute ->
+        ResolveDisputeSheet(dispute, onResolve = { amount, comment -> model.resolve(dispute, amount, comment) },
+            onDismiss = { resolveTarget = null })
+    }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.disputes(model: AdminModel, resolve: (AdminDispute) -> Unit) {
+    item { SectionHeading("Споры", Modifier.padding(top = 8.dp)) }
+    if (model.disputes.isEmpty()) {
+        item { SText("Открытых споров нет.", TextRole.CALLOUT, color = Theme.colors.onGroundDim) }
+    }
+    items(model.disputes, key = { "d${it.id}" }) { item ->
+        val dispute = item.dispute
+        val shift = item.shift
+        PaperCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SText(shift.title, TextRole.HEADLINE, color = Theme.colors.ink, modifier = Modifier.weight(1f))
+                MarkedText(Format.money(shift.pay), TextRole.BODY_BOLD)
+            }
+            SText("${Format.dateTime(shift.startsAt)}–${Format.time(shift.endsAt)} · ${shift.city}, ${shift.address}", TextRole.CAPTION,
+                color = Theme.colors.inkSoft)
+            LeaderRow("Открыл", "${dispute.openedBy.title}, ${Format.dateTime(dispute.createdAt)}", icon = SIcons.dispute)
+            LeaderRow("Причина", dispute.reasonTitle, icon = SIcons.info)
+            if (dispute.comment.isNotBlank()) SText("«${dispute.comment}»", TextRole.CALLOUT, color = Theme.colors.ink)
+            DashedDivider()
+            item.worker?.let { LeaderRow("Исполнитель", "${it.name} · ${Format.phone(it.phone)}", icon = SIcons.person) }
+            item.employer?.let { LeaderRow("Работодатель", "${it.name} · ${Format.phone(it.phone)}", icon = SIcons.company) }
+            TickRow("Пришёл", item.booking.checkinAt?.let(Format::dateTime), done = item.booking.checkinAt != null)
+            TickRow("Ушёл", item.booking.checkoutAt?.let(Format::dateTime), done = item.booking.checkoutAt != null)
+            LeaderRow("Запись", item.booking.status.rosterTitle, icon = SIcons.document)
+            if (!shift.funded) {
+                SText("Смена не оплачена через безопасную сделку — выплату по решению проведите вручную.", TextRole.CAPTION,
+                    color = Theme.colors.inkSoft)
+            }
+            SmenaButton("Решить спор", onClick = { resolve(item) }, kind = ButtonKind.INK, compact = true, icon = SIcons.verified,
+                enabled = !model.isBusy("dispute-${item.id}"))
+        }
+    }
+}
+
+/** Решение спора: всё исполнителю, всё работодателю или поровну/другая сумма. */
+@Composable
+private fun ResolveDisputeSheet(dispute: AdminDispute, onResolve: suspend (Int, String) -> Boolean, onDismiss: () -> Unit) {
+    val pay = dispute.shift.pay
+    var verdict by remember { mutableStateOf<DisputeVerdict>(DisputeVerdict.ToWorker) }
+    var amountText by remember { mutableStateOf((pay / 2).toString()) }
+    var comment by remember { mutableStateOf("") }
+    val amount = when (val v = verdict) {
+        is DisputeVerdict.Split -> DisputeVerdict.parseAmount(amountText, pay)
+        else -> v.workerAmount(pay)
+    }
+    SmenaSheet("Решение спора", onDismiss, closeLabel = "Отмена") { handle ->
+        SText("«${dispute.shift.title}», ${Format.dayMonth(dispute.shift.startsAt)}. Оплата смены — ${Format.money(pay)}. " +
+            "Остаток вернётся работодателю при расчёте по смене.", TextRole.CALLOUT, color = Theme.colors.ink)
+        Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            listOf(
+                DisputeVerdict.ToWorker to "Всё исполнителю — ${Format.money(pay)}",
+                DisputeVerdict.ToEmployer to "Всё работодателю",
+                DisputeVerdict.Split(pay / 2) to "Разделить",
+            ).forEach { (option, label) ->
+                val selected = option::class == verdict::class
+                Row(
+                    Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                        .selectable(selected, role = Role.RadioButton, onClick = { verdict = option }),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(if (selected) Icons.Filled.RadioButtonChecked else Icons.Filled.RadioButtonUnchecked, contentDescription = null,
+                        tint = if (selected) Theme.colors.ink else Theme.colors.inkSoft, modifier = Modifier.size(20.dp))
+                    SText(label, if (selected) TextRole.BODY_BOLD else TextRole.BODY, color = Theme.colors.ink)
+                }
+            }
+        }
+        if (verdict is DisputeVerdict.Split) {
+            FormField("Исполнителю, ₽", error = if (amount == null) "Сумма от 0 до ${Format.money(pay)}." else null,
+                hint = amount?.let { "Работодателю вернётся ${Format.money(pay - it)}" }) {
+                SmenaTextField(amountText, { amountText = it.filter(Char::isDigit).take(7) }, placeholder = "${pay / 2}",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done))
+            }
+        }
+        FormField("Комментарий для сторон", hint = "Необязательно — придёт обеим сторонам в Telegram") {
+            SmenaTextField(comment, { comment = it.take(1000) }, placeholder = "Например: отметки прихода и ухода подтверждают смену",
+                singleLine = false, minLines = 2, maxLines = 6)
+        }
+        AsyncButton(
+            amount?.let { "Решить: исполнителю ${Format.money(it)}" } ?: "Решить",
+            action = {
+                val value = amount
+                if (value != null && onResolve(value, comment.trim())) handle.dismiss()
+            },
+            enabled = amount != null, kind = ButtonKind.INK, modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -149,6 +265,7 @@ private fun StatsReceipt(stats: AdminStats) {
         LeaderRow("Компании", Format.grouped(stats.employers), icon = SIcons.company)
         LeaderRow("На проверке", "${stats.employersPending}", icon = SIcons.hourglass)
         LeaderRow("Заблокировано", "${stats.blocked}", icon = SIcons.lock)
+        LeaderRow("Открытых споров", "${stats.disputesOpen}", icon = SIcons.dispute)
         LeaderRow("Открытых смен", "${stats.openShifts}", icon = SIcons.calendar)
         stats.fillRate?.let { LeaderRow("Заполняемость", "${Format.decimal(it)}${Format.NBSP}%", icon = SIcons.chart) }
         if (stats.bookings30d.isNotEmpty()) {

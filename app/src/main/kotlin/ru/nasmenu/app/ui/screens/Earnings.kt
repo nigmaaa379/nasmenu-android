@@ -24,6 +24,7 @@ import ru.nasmenu.app.ui.design.DoubleRule
 import ru.nasmenu.app.ui.design.ErrorState
 import ru.nasmenu.app.ui.design.FormField
 import ru.nasmenu.app.ui.design.GroundScreen
+import ru.nasmenu.app.ui.design.InfoNote
 import ru.nasmenu.app.ui.design.LeaderRow
 import ru.nasmenu.app.ui.design.LoadingState
 import ru.nasmenu.app.ui.design.PaperCard
@@ -37,6 +38,7 @@ import ru.nasmenu.app.ui.design.SmenaTextField
 import ru.nasmenu.app.ui.design.StatusBadge
 import ru.nasmenu.app.ui.theme.TextRole
 import ru.nasmenu.app.ui.theme.Theme
+import ru.nasmenu.core.domain.EscrowText
 import ru.nasmenu.core.domain.Format
 import ru.nasmenu.core.domain.StatusTone
 import ru.nasmenu.core.model.Earnings
@@ -59,6 +61,9 @@ fun EarningsScreen(state: MainTabsState) {
         when {
             earnings != null -> {
                 item { Summary(earnings) }
+                if (earnings.recent.any { it.status == PayoutStatus.PENDING && it.error != null } && earnings.payoutBank == null) {
+                    item { InfoNote(EscrowText.NO_BANK_HINT, icon = SIcons.bank, tone = StatusTone.ACCENT) }
+                }
                 item { BankCard(state) }
                 if (earnings.recent.isNotEmpty()) {
                     item { SectionHeading("Начисления", Modifier.padding(top = 8.dp)) }
@@ -78,6 +83,10 @@ private fun Summary(earnings: Earnings) {
         LeaderRow("Выплачено всего", Format.money(earnings.paid), icon = SIcons.checkOutline)
         LeaderRow("За этот месяц", Format.money(earnings.month), icon = SIcons.calendar)
         LeaderRow("Смен завершено", "${earnings.completed}", icon = SIcons.finish)
+        if (earnings.guaranteed > 0) {
+            LeaderRow("Гарантировано", Format.money(earnings.guaranteed), icon = SIcons.shield)
+            SText("Оплата предстоящих смен, которую работодатели уже внесли.", TextRole.CAPTION, color = Theme.colors.inkSoft)
+        }
         DoubleRule()
         ReceiptTotal("К выплате", Format.money(earnings.pending))
         SText("СБП · на номер ${Format.phone(earnings.payoutPhone)}${earnings.payoutBank?.let { ", $it" } ?: ""}. Номер карты не нужен.",
@@ -124,6 +133,9 @@ private fun PayoutRow(payout: Payout) {
                 val paid = payout.status == PayoutStatus.PAID
                 StatusBadge(if (paid) "Выплачено" else "Ждёт выплаты", if (paid) StatusTone.POSITIVE else StatusTone.ACCENT)
             }
+        }
+        payout.error?.takeIf { payout.status == PayoutStatus.PENDING }?.let { error ->
+            SText("Выплата задерживается: $error.", TextRole.CAPTION, color = Theme.colors.negative)
         }
     }
 }

@@ -35,8 +35,11 @@ import ru.nasmenu.app.ui.design.ButtonKind
 import ru.nasmenu.app.ui.design.ConfirmDialog
 import ru.nasmenu.app.ui.design.DashedDivider
 import ru.nasmenu.app.ui.design.Dial
+import ru.nasmenu.app.ui.design.DisputeNote
+import ru.nasmenu.app.ui.design.DisputeSheet
 import ru.nasmenu.app.ui.design.DoubleRule
 import ru.nasmenu.app.ui.design.ErrorState
+import ru.nasmenu.app.ui.design.EscrowRow
 import ru.nasmenu.app.ui.design.FormField
 import ru.nasmenu.app.ui.design.GroundScreen
 import ru.nasmenu.app.ui.design.InfoNote
@@ -64,9 +67,11 @@ import ru.nasmenu.app.ui.theme.smena
 import ru.nasmenu.core.domain.BookingActions
 import ru.nasmenu.core.domain.CheckInWindow
 import ru.nasmenu.core.domain.Format
+import ru.nasmenu.core.domain.workerHint
 import ru.nasmenu.core.model.Booking
 import ru.nasmenu.core.model.BookingStatus
 import ru.nasmenu.core.model.CheckInProof
+import ru.nasmenu.core.model.EscrowStatus
 import ru.nasmenu.core.model.Rules
 import java.time.Instant
 
@@ -82,6 +87,7 @@ fun MyShiftsScreen(state: MainTabsState) {
     var rateTarget by remember { mutableStateOf<Booking?>(null) }
     var cancelTarget by remember { mutableStateOf<Booking?>(null) }
     var checkOutTarget by remember { mutableStateOf<Booking?>(null) }
+    var disputeTarget by remember { mutableStateOf<Booking?>(null) }
     // Обновление отсчётов раз в минуту, как TimelineView(.everyMinute).
     var now by remember { mutableStateOf(app.now()) }
     LaunchedEffect(Unit) {
@@ -124,13 +130,15 @@ fun MyShiftsScreen(state: MainTabsState) {
                             checkOut = { checkOutTarget = booking },
                             cancel = { cancelTarget = booking },
                             rate = { rateTarget = booking },
+                            dispute = { disputeTarget = booking },
                         )
                     }
                 }
                 if (model.history.isNotEmpty()) {
                     item { SectionHeading("История", Modifier.padding(top = 8.dp)) }
                     items(model.history, key = { "h${it.id}" }) { booking ->
-                        HistoryRow(booking, model.actions(booking).canRate) { rateTarget = booking }
+                        HistoryRow(booking, model.actions(booking).canRate, now, rate = { rateTarget = booking },
+                            dispute = { disputeTarget = booking })
                     }
                 }
             }
@@ -147,6 +155,18 @@ fun MyShiftsScreen(state: MainTabsState) {
             onRate = { score -> model.rate(booking, score) },
             onDismiss = { rateTarget = null },
         )
+    }
+    disputeTarget?.let { booking ->
+        val meta = app.meta
+        if (meta != null) {
+            DisputeSheet(
+                subtitle = "Смена «${booking.shift.title}» ${Format.dayMonth(booking.shift.startsAt)}" +
+                    (booking.shift.employer?.name?.let { " у${Format.NBSP}$it" } ?: "") + ".",
+                reasons = meta.disputeReasons.worker, rules = meta.escrow,
+                onSubmit = { reason, comment -> model.openDispute(booking, reason, comment) },
+                onDismiss = { disputeTarget = null },
+            )
+        }
     }
     val scope = ru.nasmenu.app.ui.design.LocalAppScope.current
     cancelTarget?.let { booking ->
@@ -194,6 +214,7 @@ private fun BookingTicket(
     checkOut: () -> Unit,
     cancel: () -> Unit,
     rate: () -> Unit,
+    dispute: () -> Unit,
 ) {
     val shift = booking.shift
     val record = booking.record
@@ -214,7 +235,10 @@ private fun BookingTicket(
             TickRow("Смена завершена", record.checkoutAt?.let(Format::time), done = record.checkoutAt != null)
             TickRow("Подтверждено", if (record.status == BookingStatus.COMPLETED) "да" else null, done = record.status == BookingStatus.COMPLETED)
             DoubleRule()
-            ReceiptTotal(if (record.status == BookingStatus.COMPLETED) "Начислено" else "К выплате", Format.money(shift.pay))
+            ReceiptTotal(if (record.status == BookingStatus.COMPLETED) "Начислено" else "К выплате",
+                Format.money(record.escrow?.amount ?: shift.pay))
+            record.escrow?.let { EscrowRow(it, it.workerHint(now)) }
+            record.dispute?.let { DisputeNote(it, shift.pay) }
             Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when (val window = actions.checkIn) {
                     is CheckInWindow.Open -> {
@@ -245,6 +269,10 @@ private fun BookingTicket(
                     SmenaButton("Оценить компанию", onClick = rate, kind = ButtonKind.OUTLINE, icon = SIcons.star, enabled = !isBusy,
                         modifier = Modifier.fillMaxWidth())
                 }
+                if (record.canDispute) {
+                    SmenaButton("Открыть спор", onClick = dispute, kind = ButtonKind.OUTLINE, icon = SIcons.dispute, enabled = !isBusy,
+                        modifier = Modifier.fillMaxWidth())
+                }
                 val phone = booking.employerPhone?.takeIf { Dial.uri(it) != null }
                 if (phone != null || actions.canCancel) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -273,7 +301,7 @@ private fun BookingTicket(
 
 /** Прошедшая или отменённая запись. */
 @Composable
-private fun HistoryRow(booking: Booking, canRate: Boolean, rate: () -> Unit) {
+private fun HistoryRow(booking: Booking, canRate: Boolean, now: Instant, rate: () -> Unit, dispute: () -> Unit) {
     PaperCard {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -283,8 +311,13 @@ private fun HistoryRow(booking: Booking, canRate: Boolean, rate: () -> Unit) {
             }
             StatusBadge(booking.status)
         }
+        booking.record.escrow?.takeIf { it.status != EscrowStatus.RETURNED }?.let { EscrowRow(it, it.workerHint(now)) }
+        booking.record.dispute?.let { DisputeNote(it, booking.shift.pay) }
         if (canRate) {
             SmenaButton("Оценить компанию", onClick = rate, kind = ButtonKind.OUTLINE, compact = true, icon = SIcons.star)
+        }
+        if (booking.record.canDispute) {
+            SmenaButton("Открыть спор", onClick = dispute, kind = ButtonKind.OUTLINE, compact = true, icon = SIcons.dispute)
         }
     }
 }
