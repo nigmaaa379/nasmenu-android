@@ -261,22 +261,28 @@ private fun AwaitingTab(userId: Long, onOpen: (Long) -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.Top) {
                             Column(Modifier.weight(1f)) {
                                 Text(entry.worker.fullName, style = MaterialTheme.typography.titleMedium)
                                 Text("${shift.title} · ${Format.range(shift.startsAt, shift.endsAt)}", style = MaterialTheme.typography.bodySmall)
                             }
-                            RatingText(entry.worker)
+                            Spacer(Modifier.width(12.dp))
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(Format.money(shift.pay), style = Mono.amount, maxLines = 1, softWrap = false)
+                                RatingText(entry.worker)
+                            }
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             StatusPill(entry.booking.status)
-                            Spacer(Modifier.width(8.dp))
                             entry.booking.checkinAt?.let {
-                                Text("пришёл ${Format.time(it)}" + (entry.booking.checkoutAt?.let { o -> " · ушёл ${Format.time(o)}" } ?: ""), style = MaterialTheme.typography.bodySmall)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "пришёл ${Format.time(it)}" + (entry.booking.checkoutAt?.let { o -> " · ушёл ${Format.time(o)}" } ?: ""),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
-                            Spacer(Modifier.weight(1f))
-                            Text(Format.money(shift.pay), style = Mono.amount)
                         }
                         Row(Modifier.padding(top = 8.dp)) {
                             TextButton(onClick = { onOpen(shift.id) }) { Text("Состав смены") }
