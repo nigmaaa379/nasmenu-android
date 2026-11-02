@@ -31,6 +31,7 @@ import ru.nasmenu.app.feature.AppModel
 import ru.nasmenu.app.feature.RegistrationModel
 import ru.nasmenu.app.ui.design.AsyncButton
 import ru.nasmenu.app.ui.design.ButtonKind
+import ru.nasmenu.app.ui.design.CardSectionTitle
 import ru.nasmenu.app.ui.design.ChipButton
 import ru.nasmenu.app.ui.design.ChipLabel
 import ru.nasmenu.app.ui.design.CityPicker
@@ -39,6 +40,7 @@ import ru.nasmenu.app.ui.design.DateTimeField
 import ru.nasmenu.app.ui.design.FieldError
 import ru.nasmenu.app.ui.design.FormField
 import ru.nasmenu.app.ui.design.GroundAlert
+import ru.nasmenu.app.ui.design.InfoNote
 import ru.nasmenu.app.ui.design.MetaLine
 import ru.nasmenu.app.ui.design.ReceiptCard
 import ru.nasmenu.app.ui.design.ReceiptTitle
@@ -78,7 +80,7 @@ fun RegistrationScreen(app: AppModel) {
                 AsyncButton("Выйти", action = { app.signOut() }, kind = ButtonKind.GHOST, compact = true)
             }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetaLine(if (app.isDemo) "Демо-режим · данные не сохраняются" else "Один раз · 2 минуты")
+                MetaLine(if (app.isDemo) "Демо-режим · данные не сохраняются" else if (worker) "Один раз · 2 минуты" else "Один раз · 5 минут")
                 SectionHeading("Регистрация")
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -108,22 +110,27 @@ fun RegistrationScreen(app: AppModel) {
                         showTime = false,
                     )
                 } else {
-                    TextInput(model, "company_name", "Название компании", model.companyName, { model.companyName = it },
-                        "ООО «Южный склад»", capitalization = KeyboardCapitalization.Sentences)
+                    CompanyFields(model.company)
+                    CardSectionTitle("Контакты")
                     TextInput(model, "contact_name", "Контактное лицо", model.contactName, { model.contactName = it }, "Имя и фамилия",
-                        capitalization = KeyboardCapitalization.Words)
+                        hint = "Если пусто — подписант договора", capitalization = KeyboardCapitalization.Words)
                 }
                 TextInput(model, "phone", "Телефон", model.phone, { model.phone = it }, "+7 978 123-45-67",
-                    hint = "Сюда придёт оплата по СБП", keyboard = KeyboardType.Phone)
+                    hint = if (worker) "Сюда придёт оплата по СБП" else "Для связи по сменам", keyboard = KeyboardType.Phone)
                 FormField("Город", error = model.issues["city"]) {
                     CityPicker(meta, model.city, onSelect = {
                         model.city = it
                         model.clearIssue("city")
                     })
                 }
-                TextInput(model, "inn", "ИНН", model.inn, { model.inn = it }, if (worker) "123456789012" else "7707083893",
-                    hint = if (worker) "12 цифр. Работаете как самозанятый" else "10 цифр для юрлица или 12 для ИП",
-                    keyboard = KeyboardType.Number)
+                if (worker) {
+                    TextInput(model, "inn", "ИНН", model.inn, { model.inn = it }, "123456789012",
+                        hint = "12 цифр. Проверим в ФНС, что вы самозанятый или ИП", keyboard = KeyboardType.Number)
+                    InfoNote(
+                        "Брать смены могут только самозанятые или ИП — так заказчик платит вам напрямую, без трудового договора. " +
+                            meta.tax.howToRegister,
+                    )
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ToggleRow(model.consent, onChange = {
                         model.consent = it

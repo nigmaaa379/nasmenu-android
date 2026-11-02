@@ -32,6 +32,7 @@ import ru.nasmenu.core.demo.DemoApi
 import ru.nasmenu.core.domain.MoscowTime
 import ru.nasmenu.core.model.Role
 import ru.nasmenu.core.model.ShiftDraft
+import ru.nasmenu.core.model.WorkerRegistration
 import ru.nasmenu.core.net.MemoryTokenStore
 
 /**
@@ -95,6 +96,34 @@ class ScreensTest {
         show(app)
         compose.onNodeWithText("Регистрация", ignoreCase = true).assertIsDisplayed()
         snap("02_registration")
+        compose.onAllNodesWithText("Я компания", ignoreCase = true).onFirst().performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Кто заключает договор", ignoreCase = true).onFirst().assertExists()
+        snap("02b_registration_company")
+    }
+
+    /** Исполнитель без статуса самозанятого: смену не взять, в профиле — «Мой налог» и повторная проверка. */
+    @Test
+    fun taxRequired() {
+        val demo = { _: Role? -> DemoApi(clock = { now }, signedIn = true).apply { npdRegistered = false } }
+        val app = AppModel(DemoApi(clock = { now }, signedIn = true), now = { now }, makeDemoApi = demo)
+        runBlocking {
+            app.enterDemo(null)
+            val me = app.api.registerWorker(WorkerRegistration(consent = true, fullName = "Анна Смирнова",
+                birthDate = "2000-04-12", phone = "+79781234567", city = "Симферополь", inn = "500100732259"))
+            app.didRegister(me)
+            app.notice = null
+        }
+        show(app)
+        compose.waitUntil(5_000) { compose.onAllNodes(hasClickAction() and hasText("₽", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodes(hasClickAction() and hasText("₽", substring = true)).onFirst().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Подтвердить статус в профиле", ignoreCase = true).assertExists()
+        snap("17_tax_required")
+        compose.onNodeWithText("Подтвердить статус в профиле", ignoreCase = true).performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Статус самозанятого", ignoreCase = true).onFirst().assertExists()
+        snap("18_profile_tax")
     }
 
     @Test
@@ -138,6 +167,20 @@ class ScreensTest {
         compose.mainClock.advanceTimeBy(1_000)
         compose.waitForIdle()
         snap("11_shift_form")
+    }
+
+    @Test
+    fun employerRequisites() {
+        val app = app()
+        runBlocking { app.enterDemo(Role.EMPLOYER) }
+        show(app)
+        tab("Профиль")
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Изменить реквизиты", ignoreCase = true))
+        snap("19_profile_requisites")
+        compose.onNodeWithText("Изменить реквизиты", ignoreCase = true).performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        snap("20_requisites_sheet")
     }
 
     /** Безопасная сделка: оплата новой смены, спор по записи, споры у администратора. */
