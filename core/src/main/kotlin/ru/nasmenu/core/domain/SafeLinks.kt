@@ -54,6 +54,27 @@ object SafeLinks {
         return scheme == "https" && uri.port == -1 && host in oauthHosts
     }
 
+    /** Путь страницы ввода карты для выплат на сервере API. */
+    const val CARD_FORM_PATH = "/api/v1/wallet/card-form/"
+    private val cardNonce = Regex("^[A-Za-z0-9_-]{16,128}$")
+
+    /**
+     * Страница ввода карты для выплат: тот же хост и порт, что у API ([apiBase]), путь [CARD_FORM_PATH].
+     * HTTP допускается, только если сам API по HTTP ([allowHttp] — отладочные сборки с сервером в локальной сети).
+     */
+    fun isCardFormUrl(raw: String?, apiBase: String, allowHttp: Boolean = false): Boolean {
+        val uri = parse(raw) ?: return false
+        val api = parse(apiBase) ?: return false
+        val scheme = uri.scheme.lowercase()
+        if (uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null) return false
+        if (scheme != "https" && !(allowHttp && scheme == "http" && api.scheme.lowercase() == "http")) return false
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
+        if (host != api.host?.lowercase()?.trimEnd('.') || uri.port != api.port) return false
+        val path = uri.rawPath ?: return false
+        val nonce = path.removePrefix(CARD_FORM_PATH)
+        return path.startsWith(CARD_FORM_PATH) && nonce.matches(cardNonce)
+    }
+
     private fun parse(raw: String?): URI? {
         val text = raw?.trim()?.takeIf { it.isNotEmpty() && it.none(Char::isWhitespace) } ?: return null
         return try {

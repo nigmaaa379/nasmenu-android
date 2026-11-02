@@ -8,6 +8,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -225,12 +226,50 @@ class SmenaClient(
 
     override suspend fun funding(shiftId: Int): FundingState = fundingState(dataObject(raw("GET", "/shifts/$shiftId/funding")))
 
-    override suspend fun startFunding(shiftId: Int): FundingState =
-        fundingState(dataObject(raw("POST", "/shifts/$shiftId/funding")))
+    override suspend fun startFunding(shiftId: Int, source: FundingSource, methodId: Int?): FundingState {
+        val body = if (source == FundingSource.CHECKOUT && methodId == null) null else buildJsonObject {
+            put("source", source.wire)
+            if (methodId != null) put("method_id", methodId)
+        }
+        return fundingState(dataObject(raw("POST", "/shifts/$shiftId/funding", body = body)))
+    }
 
     override suspend fun openDispute(bookingId: Int, reason: String, comment: String): DisputeOpened =
         send("POST", "/bookings/$bookingId/dispute",
             body = buildJsonObject { put("reason", reason); put("comment", comment) }, ser = DisputeOpened.serializer())
+
+    // Кошелёк
+
+    override suspend fun wallet(): Wallet = send("GET", "/wallet", ser = Wallet.serializer())
+
+    override suspend fun walletTransactions(offset: Int, limit: Int): Page<WalletTransaction> {
+        val root = parse(raw("GET", "/wallet/transactions", query = listOf("offset" to offset.toString(), "limit" to limit.toString())))
+        val items = decodeElement(root["data"], ListSerializer(WalletTransaction.serializer()))
+        val meta = root["meta"]?.let { decodeElement(it, ListMeta.serializer()) }
+        return Page(items, meta?.hasMore ?: false, meta?.offset ?: offset)
+    }
+
+    override suspend fun sbpBanks(): List<String> = send("GET", "/wallet/sbp-banks", ser = ListSerializer(String.serializer()))
+
+    override suspend fun addSbpPayout(phone: String, bank: String): PaymentMethod =
+        send("POST", "/wallet/payout-methods/sbp", body = buildJsonObject { put("phone", phone); put("bank", bank) },
+            ser = PaymentMethod.serializer())
+
+    override suspend fun startPayoutCard(): CardLink = send("POST", "/wallet/payout-methods/card", ser = CardLink.serializer())
+
+    override suspend fun startCardBinding(): PaymentMethod = send("POST", "/wallet/cards", ser = PaymentMethod.serializer())
+
+    override suspend fun setDefaultMethod(id: Int): PaymentMethod =
+        send("POST", "/wallet/methods/$id/default", ser = PaymentMethod.serializer())
+
+    override suspend fun removeMethod(id: Int) {
+        raw("DELETE", "/wallet/methods/$id")
+    }
+
+    override suspend fun createTopup(amount: Int): Topup =
+        send("POST", "/wallet/topups", body = buildJsonObject { put("amount", amount) }, ser = Topup.serializer())
+
+    override suspend fun cancelTopup(id: Int): Topup = send("DELETE", "/wallet/topups/$id", ser = Topup.serializer())
 
     private fun fundingState(data: JsonObject): FundingState = FundingState(
         funding = decodeElement(data, Funding.serializer()),
@@ -274,6 +313,14 @@ class SmenaClient(
     override suspend fun resolveDispute(id: Int, workerAmount: Int, comment: String): AdminDispute =
         adminDispute(dataObject(raw("POST", "/admin/disputes/$id/resolve",
             body = buildJsonObject { put("worker_amount", workerAmount); put("comment", comment) })))
+
+    override suspend fun adminTopups(status: TopupStatus): List<Topup> =
+        send("GET", "/admin/topups", query = listOf("status" to status.wire),
+            ser = ListSerializer(Topup.serializer()))
+
+    override suspend fun confirmTopup(id: Int, bankRef: String): Topup =
+        send("POST", "/admin/topups/$id/confirm", body = buildJsonObject { if (bankRef.isNotBlank()) put("bank_ref", bankRef.trim()) },
+            ser = Topup.serializer())
 
     private fun adminDispute(obj: JsonObject): AdminDispute {
         val dispute = decodeElement(obj, Dispute.serializer())

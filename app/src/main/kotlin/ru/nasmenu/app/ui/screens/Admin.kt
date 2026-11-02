@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 import ru.nasmenu.app.ui.design.ConfirmDialog
 import ru.nasmenu.app.ui.design.LocalAppScope
 import ru.nasmenu.core.model.AdminPayout
+import ru.nasmenu.core.model.Topup
 import ru.nasmenu.app.ui.design.AsyncButton
 import ru.nasmenu.app.ui.design.ButtonKind
 import ru.nasmenu.app.ui.design.CardSectionTitle
@@ -73,6 +74,7 @@ fun AdminScreen(state: MainTabsState) {
     val model = state.admin
     var resolveTarget by remember { mutableStateOf<AdminDispute?>(null) }
     var paidTarget by remember { mutableStateOf<AdminPayout?>(null) }
+    var topupTarget by remember { mutableStateOf<Topup?>(null) }
     var confirmBlock by remember { mutableStateOf(false) }
     val scope = LocalAppScope.current
     LaunchedEffect(Unit) { model.load() }
@@ -91,6 +93,7 @@ fun AdminScreen(state: MainTabsState) {
                 disputes(model) { resolveTarget = it }
                 employers(model)
                 payouts(model) { paidTarget = it }
+                topups(model) { topupTarget = it }
                 item { BlockCard(model) { confirmBlock = true } }
             }
             error != null -> item { ErrorState(error) { model.load() } }
@@ -100,6 +103,9 @@ fun AdminScreen(state: MainTabsState) {
     resolveTarget?.let { dispute ->
         ResolveDisputeSheet(dispute, onResolve = { amount, comment -> model.resolve(dispute, amount, comment) },
             onDismiss = { resolveTarget = null })
+    }
+    topupTarget?.let { topup ->
+        ConfirmTopupSheet(topup, onConfirm = { ref -> model.confirmTopup(topup, ref) }, onDismiss = { topupTarget = null })
     }
     // Необратимые действия админа — только после подтверждения.
     paidTarget?.let { payout ->
@@ -332,5 +338,36 @@ private fun StatsReceipt(stats: AdminStats) {
         DoubleRule()
         LeaderRow("Выплачено за 30 дней", Format.money(stats.payoutsPaid30d))
         ReceiptTotal("Ждут выплаты", Format.money(stats.payoutsPending))
+    }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.topups(model: AdminModel, confirm: (Topup) -> Unit) {
+    if (model.topups.isEmpty()) return
+    item { SectionHeading("Пополнения по счёту", Modifier.padding(top = 8.dp)) }
+    items(model.topups, key = { "t${it.id}" }) { topup ->
+        PaperCard {
+            LeaderRow("Счёт ${topup.number}", Format.money(topup.amount), icon = SIcons.document)
+            topup.invoice.payer?.let { LeaderRow("Плательщик", "${it.name} · ИНН ${it.inn}", icon = SIcons.company) }
+            LeaderRow("Выставлен", Format.dateTime(topup.createdAt), icon = SIcons.calendar)
+            SmenaButton("Деньги пришли", onClick = { confirm(topup) }, kind = ButtonKind.INK, compact = true, icon = SIcons.bank,
+                enabled = !model.isBusy("topup-${topup.id}"))
+        }
+    }
+}
+
+/** Зачисление пополнения: админ сверяет поступление с выпиской и указывает номер платёжного поручения. */
+@Composable
+private fun ConfirmTopupSheet(topup: Topup, onConfirm: suspend (String) -> Boolean, onDismiss: () -> Unit) {
+    var bankRef by remember { mutableStateOf("") }
+    SmenaSheet("Зачислить пополнение", onDismiss, closeLabel = "Отмена") { handle ->
+        SText("Счёт ${topup.number} на ${Format.money(topup.amount)}${topup.invoice.payer?.let { " от «${it.name}»" } ?: ""}. " +
+            "Зачисляйте только после того, как деньги видны в выписке номинального счёта: отменить зачисление нельзя.",
+            TextRole.CALLOUT, color = Theme.colors.ink)
+        FormField("Платёжное поручение", hint = "Номер и дата из выписки — необязательно, сохранится в истории") {
+            SmenaTextField(bankRef, { bankRef = it.take(120) }, placeholder = "Например, № 512 от 14.05")
+        }
+        AsyncButton("Зачислить ${Format.money(topup.amount)}", action = {
+            if (onConfirm(bankRef)) handle.dismiss()
+        }, kind = ButtonKind.INK, modifier = Modifier.fillMaxWidth())
     }
 }

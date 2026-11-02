@@ -9,6 +9,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import ru.nasmenu.app.BuildConfig
 import ru.nasmenu.core.domain.Format
+import ru.nasmenu.core.domain.FundingOption
 import ru.nasmenu.core.domain.SafeLinks
 import ru.nasmenu.core.domain.MoscowTime
 import ru.nasmenu.core.domain.RosterActions
@@ -22,6 +23,7 @@ import ru.nasmenu.core.model.EscrowRules
 import ru.nasmenu.core.model.EscrowStatus
 import ru.nasmenu.core.model.Funding
 import ru.nasmenu.core.model.FundingState
+import ru.nasmenu.core.model.FundingSource
 import ru.nasmenu.core.model.FundingStatus
 import ru.nasmenu.core.model.Meta
 import ru.nasmenu.core.model.RosterEntry
@@ -29,6 +31,8 @@ import ru.nasmenu.core.model.Rules
 import ru.nasmenu.core.model.Shift
 import ru.nasmenu.core.model.ShiftCancellation
 import ru.nasmenu.core.model.ShiftDraft
+import ru.nasmenu.core.model.Wallet
+import ru.nasmenu.core.model.WalletMeta
 import ru.nasmenu.core.net.SmenaApi
 import ru.nasmenu.core.net.userMessage
 import java.time.Duration
@@ -177,6 +181,7 @@ class RosterModel(
     private val rules: Rules,
     private val now: () -> Instant = Instant::now,
     private val escrow: EscrowRules = EscrowRules(),
+    private val walletMeta: WalletMeta = WalletMeta(),
 ) {
     /** Через сколько часов после конца смены оплата уходит исполнителю без подтверждения. */
     val autoReleaseH: Int get() = escrow.autoReleaseH
@@ -226,6 +231,7 @@ class RosterModel(
             shift = loaded.first.shift
             entries.clear()
             entries.addAll(loaded.second)
+            if (wallet == null) loadWallet()
         } finally {
             isLoading = false
             hasLoaded = true
@@ -254,28 +260,63 @@ class RosterModel(
         return true
     }
 
-    /** Создать оплату смены. Ссылку на страницу оплаты экран откроет в браузере. */
-    suspend fun startFunding() {
+    /** Кошелёк компании: сохранённые карты и баланс для оплаты смены. `null` — только страница оплаты. */
+    var wallet: Wallet? by mutableStateOf(null)
+        private set
+    /** Выбранный способ оплаты ([FundingOption.key]); `null` — предложенный по умолчанию. */
+    var selectedKey: String? by mutableStateOf(null)
+
+    val fundingOptions: List<FundingOption>
+        get() = funding?.let { FundingOption.of(it, wallet) } ?: emptyList()
+
+    val selectedOption: FundingOption?
+        get() = fundingOptions.firstOrNull { it.key == selectedKey && it.enabled } ?: FundingOption.preferred(fundingOptions, wallet)
+
+    /** Тихо подгружает кошелёк, если смену ещё не оплатили и на сервере включены карты или пополнение. */
+    suspend fun loadWallet() {
+        if (!(walletMeta.cards || walletMeta.topups) || funding?.status != FundingStatus.UNFUNDED) return
+        wallet = quietly { api.wallet() }
+    }
+
+    /** Создать оплату смены выбранным способом. Ссылку на страницу оплаты экран откроет в браузере. */
+    suspend fun startFunding(option: FundingOption? = selectedOption) {
         if (isFunding) return
         isFunding = true
         try {
-            val state = attempt({ api.startFunding(shift.id) }) { notice = Notice.error(it) } ?: return
+            val source = option?.source ?: FundingSource.CHECKOUT
+            val state = attempt({ api.startFunding(shift.id, source, option?.methodId) }) { error ->
+                notice = Notice.error(error)
+            } ?: return
             apply(state)
             when (state.funding.status) {
-                FundingStatus.PENDING -> {
-                    val url = state.funding.confirmationUrl
-                    // Открываем только страницу платёжного партнёра: ссылка с сервера не должна вести куда угодно.
-                    if (SafeLinks.isPaymentUrl(url, allowAnyHttpsHost = BuildConfig.DEBUG)) {
-                        paymentUrl = url
-                    } else {
-                        notice = Notice("Сервер вернул некорректную ссылку на оплату. Обратитесь в поддержку.", Notice.Style.ERROR)
-                    }
+                FundingStatus.PENDING -> openPayment(state.funding.confirmationUrl)
+                FundingStatus.FUNDED -> {
+                    notice = Notice(when (source) {
+                        FundingSource.BALANCE -> "Оплачено с баланса компании — смену видят исполнители."
+                        FundingSource.CARD -> "Оплачено картой${option?.title?.let { " $it" }.orEmpty()} — смену видят исполнители."
+                        FundingSource.CHECKOUT -> "Смена оплачена — теперь её видят исполнители."
+                    })
+                    wallet = null
                 }
-                FundingStatus.FUNDED -> notice = Notice("Смена оплачена — теперь её видят исполнители.")
                 else -> Unit
             }
         } finally {
             isFunding = false
+        }
+    }
+
+    /** Вернуться на страницу оплаты, начатой раньше (её ссылка уже есть в статусе). */
+    suspend fun continuePayment() {
+        val url = funding?.confirmationUrl
+        if (url != null && funding?.status == FundingStatus.PENDING) openPayment(url) else startFunding(fundingOptions.firstOrNull())
+    }
+
+    private fun openPayment(url: String?) {
+        // Открываем только страницу платёжного партнёра: ссылка с сервера не должна вести куда угодно.
+        if (SafeLinks.isPaymentUrl(url, allowAnyHttpsHost = BuildConfig.DEBUG)) {
+            paymentUrl = url
+        } else {
+            notice = Notice("Сервер вернул некорректную ссылку на оплату. Обратитесь в поддержку.", Notice.Style.ERROR)
         }
     }
 

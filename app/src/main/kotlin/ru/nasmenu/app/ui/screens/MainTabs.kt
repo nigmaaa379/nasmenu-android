@@ -31,16 +31,17 @@ import androidx.compose.ui.Modifier
 import ru.nasmenu.app.env.AppEnvironment
 import ru.nasmenu.app.feature.AdminModel
 import ru.nasmenu.app.feature.AppModel
-import ru.nasmenu.app.feature.EarningsModel
 import ru.nasmenu.app.feature.EmployerShiftsModel
 import ru.nasmenu.app.feature.MyBookingsModel
 import ru.nasmenu.app.feature.ShiftFeedModel
+import ru.nasmenu.app.feature.WalletModel
+import ru.nasmenu.app.BuildConfig
 import ru.nasmenu.app.ui.design.SIcons
 import ru.nasmenu.app.ui.design.SmenaTabBar
 import ru.nasmenu.app.ui.design.TabItem
 import ru.nasmenu.core.model.Shift
 
-enum class MainTab { FEED, BOOKINGS, EARNINGS, EMPLOYER_SHIFTS, ADMIN, PROFILE }
+enum class MainTab { FEED, BOOKINGS, EMPLOYER_SHIFTS, WALLET, ADMIN, PROFILE }
 
 /** Вложенный экран вкладки. */
 sealed interface Route {
@@ -55,7 +56,7 @@ class TabRouter(initial: MainTab) {
 }
 
 /** Состояние вкладок: модели экранов живут, пока пользователь не сменился, у каждой вкладки свой стек. */
-class MainTabsState(val app: AppModel) {
+class MainTabsState(val app: AppModel, private val apiBase: String = "") {
     private val profile = requireNotNull(app.profile)
     val initialTab = if (profile.isWorker) MainTab.FEED else MainTab.EMPLOYER_SHIFTS
     val router = TabRouter(initialTab)
@@ -63,7 +64,7 @@ class MainTabsState(val app: AppModel) {
 
     val feed by lazy { ShiftFeedModel(app.api, profile.city) }
     val bookings by lazy { MyBookingsModel(app.api, app.now) { app.refreshMe() } }
-    val earnings by lazy { EarningsModel(app.api) { app.update(it) } }
+    val wallet by lazy { WalletModel(app.api, apiBase, BuildConfig.DEBUG) }
     val employerShifts by lazy { EmployerShiftsModel(app.api, app.now) }
     val admin by lazy { AdminModel(app.api) }
 
@@ -82,19 +83,19 @@ class MainTabsState(val app: AppModel) {
             if (profile.isWorker) {
                 add(TabItem(MainTab.FEED, "Смены", SIcons.tabFeed))
                 add(TabItem(MainTab.BOOKINGS, "Мои смены", SIcons.tabBookings))
-                add(TabItem(MainTab.EARNINGS, "Заработок", SIcons.tabEarnings))
             } else {
                 add(TabItem(MainTab.EMPLOYER_SHIFTS, "Мои смены", SIcons.tabEmployer))
             }
+            add(TabItem(MainTab.WALLET, "Кошелёк", SIcons.tabWallet))
             if (app.me?.isAdmin == true) add(TabItem(MainTab.ADMIN, "Админ", SIcons.tabAdmin))
             add(TabItem(MainTab.PROFILE, "Профиль", SIcons.tabProfile))
         }
 }
 
-/** Вкладки: исполнитель — смены, мои смены, заработок; компания — свои смены; админ — панель; профиль. */
+/** Вкладки: исполнитель — смены, мои смены; компания — свои смены; у обоих кошелёк; админ — панель; профиль. */
 @Composable
 fun MainTabs(app: AppModel, env: AppEnvironment) {
-    val state = remember { MainTabsState(app) }
+    val state = remember { MainTabsState(app, env.serverUrl) }
     val router = state.router
     val holder = rememberSaveableStateHolder()
     val selection = router.selection
@@ -161,8 +162,8 @@ private fun TabRoot(tab: MainTab, state: MainTabsState, env: AppEnvironment) {
     when (tab) {
         MainTab.FEED -> FeedScreen(state)
         MainTab.BOOKINGS -> MyShiftsScreen(state)
-        MainTab.EARNINGS -> EarningsScreen(state)
         MainTab.EMPLOYER_SHIFTS -> EmployerShiftsScreen(state)
+        MainTab.WALLET -> WalletScreen(state)
         MainTab.ADMIN -> AdminScreen(state)
         MainTab.PROFILE -> ProfileScreen(state.app, env)
     }

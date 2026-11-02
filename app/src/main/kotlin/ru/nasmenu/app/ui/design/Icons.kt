@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Construction
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.CurrencyRuble
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Directions
@@ -127,7 +128,7 @@ object SIcons {
     // Вкладки
     val tabFeed = Icons.AutoMirrored.Filled.ListAlt
     val tabBookings = Icons.Filled.Checklist
-    val tabEarnings = Icons.Filled.CurrencyRuble
+    val tabWallet = Icons.Filled.AccountBalanceWallet
     val tabEmployer = Icons.Filled.CalendarMonth
     val tabAdmin = Icons.Filled.Shield
     val tabProfile = Icons.Filled.AccountCircle

@@ -25,6 +25,8 @@ data class Funding(
     val confirmationUrl: String? = null,
     @Serializable(InstantSerializer::class) val paidAt: Instant? = null,
     val refundedAmount: Int? = null,
+    /** Чем оплачена смена (или идёт оплата). */
+    val source: FundingSource? = null,
 )
 
 /** Ответ `GET/POST /shifts/{id}/funding`: статус оплаты и смена после него. */

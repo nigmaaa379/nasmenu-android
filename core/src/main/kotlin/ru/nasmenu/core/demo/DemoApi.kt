@@ -3,7 +3,6 @@ package ru.nasmenu.core.demo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import ru.nasmenu.core.domain.Checked
 import ru.nasmenu.core.domain.Format
 import ru.nasmenu.core.domain.Geo
 import ru.nasmenu.core.domain.MoscowTime
@@ -12,6 +11,14 @@ import ru.nasmenu.core.domain.Validation
 import ru.nasmenu.core.domain.issues
 import ru.nasmenu.core.domain.trimmed
 import ru.nasmenu.core.model.AdminDispute
+import ru.nasmenu.core.model.CardLink
+import ru.nasmenu.core.model.FundingSource
+import ru.nasmenu.core.model.MethodPurpose
+import ru.nasmenu.core.model.PaymentMethod
+import ru.nasmenu.core.model.Topup
+import ru.nasmenu.core.model.TopupStatus
+import ru.nasmenu.core.model.Wallet
+import ru.nasmenu.core.model.WalletTransaction
 import ru.nasmenu.core.model.AdminDisputes
 import ru.nasmenu.core.model.AdminPayout
 import ru.nasmenu.core.model.AdminPayoutWorker
@@ -39,10 +46,8 @@ import ru.nasmenu.core.model.DisputeStatus
 import ru.nasmenu.core.model.Earnings
 import ru.nasmenu.core.model.EmployerRegistration
 import ru.nasmenu.core.model.EmployerSummary
-import ru.nasmenu.core.model.EscrowStatus
 import ru.nasmenu.core.model.Funding
 import ru.nasmenu.core.model.FundingState
-import ru.nasmenu.core.model.FundingStatus
 import ru.nasmenu.core.model.Identity
 import ru.nasmenu.core.model.OAuthStart
 import ru.nasmenu.core.model.OtpChallenge
@@ -104,6 +109,9 @@ class DemoApi(
     private var signedIn = signedIn || registeredAs != null
     private val store = DemoStore(meta, USER_ID)
 
+    /** Кошелёк демо-пользователя: карты, номера СБП, счета на пополнение, баланс компании. */
+    private val purse = DemoWallet(meta, { store.makeId() }, clock)
+
     init {
         val start = clock()
         store.seedMarketplace(start)
@@ -115,6 +123,7 @@ class DemoApi(
             )
             null -> Unit
         }
+        if (registeredAs == Role.EMPLOYER) purse.seedEmployer(start, me.profile?.company)
     }
 
     /** Что «ответит ФНС» при регистрации исполнителя: `false` — не самозанятый (для демо и тестов). */
@@ -657,16 +666,26 @@ class DemoApi(
         FundingState(fundingOf(stored) ?: Funding(), ownerView(stored))
     }
 
-    override suspend fun startFunding(shiftId: Int): FundingState = op {
+    override suspend fun startFunding(shiftId: Int, source: FundingSource, methodId: Int?): FundingState = op {
         var stored = requireOwnShift(shiftId)
         if (!escrow.enabled) throw error(409, "conflict", "Оплата смен через приложение не подключена.")
+        if (stored.shift.funded) throw error(409, "conflict", "Смена уже оплачена.")
         if (stored.shift.status != ShiftStatus.OPEN) throw error(409, "conflict", "Смена отменена или закрыта — оплата не нужна.")
         if (clock() >= stored.shift.startsAt) throw error(409, "conflict", "Смена уже началась — оплатить её нельзя.")
-        if (!stored.shift.funded) {
-            // В демо оплата проходит сразу — без страницы платёжного партнёра.
-            stored = stored.copy(shift = stored.shift.copy(funded = true), paidAt = clock())
-            shifts[shiftId] = stored
+        val total = fundingOf(stored)?.total ?: 0
+        when (source) {
+            FundingSource.CARD -> purse.requirePaymentCard(methodId)
+            FundingSource.BALANCE -> purse.debit(shiftId, stored.shift.title, total)
+            FundingSource.CHECKOUT -> Unit
         }
+        // В демо оплата проходит сразу — без страницы платёжного партнёра.
+        stored = stored.copy(shift = stored.shift.copy(funded = true), paidAt = clock(), source = source,
+            methodTitle = when (source) {
+                FundingSource.CARD -> purse.methods[methodId]?.title
+                FundingSource.BALANCE -> DemoWallet.BALANCE_TITLE
+                FundingSource.CHECKOUT -> "Карта"
+            })
+        shifts[shiftId] = stored
         FundingState(fundingOf(stored) ?: Funding(), ownerView(stored))
     }
 
@@ -699,6 +718,87 @@ class DemoApi(
         disputes[id] = dispute
         DisputeOpened(dispute, escrowOf(stored), canDispute = false, bookingId = bookingId, bookingStatus = stored.record.status)
     }
+
+    // endregion
+    // region Кошелёк
+
+    override suspend fun wallet(): Wallet = op {
+        val profile = requireProfile()
+        if (profile.isWorker) workerWallet() else employerWallet()
+    }
+
+    override suspend fun walletTransactions(offset: Int, limit: Int): Page<WalletTransaction> = op {
+        val profile = requireProfile()
+        val all = if (profile.isWorker) workerTransactions() else employerTransactions()
+        Page(all.drop(offset).take(limit), all.size > offset + limit, offset)
+    }
+
+    override suspend fun sbpBanks(): List<String> = op {
+        requireProfile()
+        DemoStore.SBP_BANKS
+    }
+
+    override suspend fun addSbpPayout(phone: String, bank: String): PaymentMethod = op {
+        val profile = requireProfile()
+        if (!profile.isWorker) throw error(403, "forbidden", "Раздел для исполнителей.")
+        purse.addSbp(phone, bank).also { retryPayouts() }
+    }
+
+    override suspend fun startPayoutCard(): CardLink = op {
+        val profile = requireProfile()
+        if (!profile.isWorker) throw error(403, "forbidden", "Раздел для исполнителей.")
+        purse.addPayoutCard().also { retryPayouts() }
+    }
+
+    override suspend fun startCardBinding(): PaymentMethod = op {
+        val profile = requireProfile()
+        if (!profile.isEmployer) throw error(403, "forbidden", "Карты для оплаты смен есть только у компаний.")
+        purse.bindCard()
+    }
+
+    override suspend fun setDefaultMethod(id: Int): PaymentMethod = op {
+        requireProfile()
+        purse.setDefault(id)
+    }
+
+    override suspend fun removeMethod(id: Int) = op {
+        requireProfile()
+        purse.remove(id)
+    }
+
+    override suspend fun createTopup(amount: Int): Topup = op {
+        val profile = requireProfile()
+        if (!profile.isEmployer) throw error(403, "forbidden", "Пополнение доступно только компаниям.")
+        purse.createTopup(amount, profile.company)
+    }
+
+    override suspend fun cancelTopup(id: Int): Topup = op {
+        requireProfile()
+        purse.cancelTopup(id)
+    }
+
+    private fun workerWallet(): Wallet = store.workerWallet(purse, guaranteedForMe(), clock())
+    private fun workerTransactions(): List<WalletTransaction> = store.workerTransactions(purse)
+    private fun employerWallet(): Wallet = store.employerWallet(purse, escrow, clock())
+    private fun employerTransactions(): List<WalletTransaction> = store.employerTransactions(purse, escrow, clock())
+
+    /** После добавления способа выплаты — повторить зависшие выплаты. */
+    private fun retryPayouts() {
+        payouts.keys.toList().forEach(::executePayout)
+    }
+
+    override suspend fun adminTopups(status: TopupStatus): List<Topup> = op {
+        requireAdmin()
+        purse.topups.values.filter { it.status == status }.sortedBy { it.createdAt }
+    }
+
+    override suspend fun confirmTopup(id: Int, bankRef: String): Topup = op {
+        requireAdmin()
+        purse.confirmTopup(id)
+    }
+
+    // endregion
+    // region Споры (администратор)
 
     override suspend fun adminDisputes(scope: DisputeScope): AdminDisputes = op {
         requireAdmin()
@@ -885,76 +985,12 @@ class DemoApi(
     /** Смена для владельца: счётчики мест и статус оплаты. */
     private fun ownerView(stored: DemoShift): Shift = store.withCounts(stored.shift).copy(funding = fundingOf(stored))
 
-    private fun fundingOf(stored: DemoShift): Funding? {
-        if (!escrow.enabled) return null
-        val shift = stored.shift
-        val amount = shift.pay * shift.slots
-        val fee = (amount * escrow.feePct / 100.0).roundToInt()
-        val records = bookings.values.filter { it.record.shiftId == shift.id }
-        val finished = shift.status == ShiftStatus.CANCELLED || (
-            shift.endsAt <= clock() && records.none { it.record.status.isActive } &&
-                records.none { disputeFor(it.record.id)?.status == DisputeStatus.OPEN })
-        val spent = records.sumOf { b -> payoutFor(b.record.id)?.amount ?: 0 }
-        val settled = shift.funded && finished
-        return Funding(
-            required = escrow.required,
-            status = when {
-                settled -> FundingStatus.SETTLED
-                shift.funded -> FundingStatus.FUNDED
-                else -> FundingStatus.UNFUNDED
-            },
-            amount = amount, fee = fee, total = amount + fee,
-            paidAt = if (shift.funded) stored.paidAt ?: shift.startsAt.minusSeconds(2 * 86_400L) else null,
-            refundedAmount = if (settled) maxOf(0, amount + fee - spent) else null,
-        )
-    }
-
-    private fun disputeFor(bookingId: Int): Dispute? = disputes.values.firstOrNull { it.bookingId == bookingId }
-
-    private fun payoutFor(bookingId: Int): Payout? = payouts.values.firstOrNull { it.bookingId == bookingId }?.payout
-
-    /** Деньги по записи — как `booking_escrow` на сервере. */
-    private fun escrowOf(stored: DemoBooking): BookingEscrow? {
-        val shift = shifts[stored.record.shiftId]?.shift ?: return null
-        if (!escrow.enabled || !shift.funded) return null
-        val dispute = disputeFor(stored.record.id)
-        val payout = payoutFor(stored.record.id)
-        var releaseAt: Instant? = null
-        val status = when {
-            dispute?.status == DisputeStatus.OPEN -> EscrowStatus.DISPUTED
-            payout != null -> if (payout.status == PayoutStatus.PAID) EscrowStatus.PAID else EscrowStatus.RELEASED
-            stored.record.status.isActive -> {
-                releaseAt = shift.endsAt.plusSeconds(escrow.autoReleaseH * 3600L)
-                EscrowStatus.HELD
-            }
-            stored.record.status == BookingStatus.COMPLETED -> EscrowStatus.REFUNDED
-            else -> EscrowStatus.RETURNED
-        }
-        return BookingEscrow(
-            status = status, amount = payout?.amount ?: shift.pay, releaseAt = releaseAt,
-            payoutStatus = payout?.status, payoutError = payout?.error?.takeIf { payout.status == PayoutStatus.PENDING },
-        )
-    }
-
-    /** Почему спор открыть нельзя: (HTTP-статус, сообщение) или `null`. */
-    private fun disputeProblem(stored: DemoBooking, party: DisputeParty): Pair<Int, String>? {
-        val shift = shifts[stored.record.shiftId]?.shift ?: return 404 to "Запись не найдена."
-        val allowed = if (party == DisputeParty.WORKER) {
-            setOf(BookingStatus.CHECKED_IN, BookingStatus.CHECKED_OUT, BookingStatus.NO_SHOW)
-        } else {
-            setOf(BookingStatus.CHECKED_IN, BookingStatus.CHECKED_OUT)
-        }
-        if (disputeFor(stored.record.id) != null) return 409 to "Спор по этой записи уже открыт."
-        if (stored.record.status !in allowed) {
-            return 409 to "По этой записи спор открыть нельзя: смена не состоялась или уже подтверждена."
-        }
-        if (payoutFor(stored.record.id) != null) return 409 to "Смена уже подтверждена — оплата начислена исполнителю."
-        val now = clock()
-        if (now < shift.startsAt) return 422 to "Спор можно открыть после начала смены."
-        val hours = if (party == DisputeParty.EMPLOYER) escrow.autoReleaseH else escrow.disputeWindowH
-        if (now >= shift.endsAt.plusSeconds(hours * 3600L)) return 422 to "Срок для открытия спора истёк."
-        return null
-    }
+    private fun fundingOf(stored: DemoShift): Funding? = store.fundingOf(stored, escrow, clock())
+    private fun disputeFor(bookingId: Int): Dispute? = store.disputeFor(bookingId)
+    private fun payoutFor(bookingId: Int): Payout? = store.payoutFor(bookingId)
+    private fun escrowOf(stored: DemoBooking): BookingEscrow? = store.escrowOf(stored, escrow)
+    private fun disputeProblem(stored: DemoBooking, party: DisputeParty): Pair<Int, String>? =
+        store.disputeProblem(stored, party, escrow, clock())
 
     private fun canDispute(stored: DemoBooking, party: DisputeParty): Boolean =
         escrow.enabled && disputeProblem(stored, party) == null
@@ -975,7 +1011,8 @@ class DemoApi(
         val shift = entry.bookingId?.let { bookings[it] }?.let { shifts[it.record.shiftId] }?.shift ?: return
         if (!escrow.enabled || !shift.funded) return
         val bank = allPeople().firstOrNull { it.id == entry.workerId }?.profile?.payoutBank
-        payouts[id] = if (bank.isNullOrBlank()) {
+        val hasMethod = entry.workerId == USER_ID && purse.hasActive(MethodPurpose.PAYOUT)
+        payouts[id] = if (bank.isNullOrBlank() && !hasMethod) {
             entry.copy(payout = entry.payout.copy(error = DemoStore.NO_BANK))
         } else {
             entry.copy(payout = entry.payout.copy(status = PayoutStatus.PAID, paidAt = clock(), error = null))
