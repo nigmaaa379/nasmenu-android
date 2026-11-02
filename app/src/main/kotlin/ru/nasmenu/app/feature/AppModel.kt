@@ -21,6 +21,11 @@ import ru.nasmenu.core.net.userMessage
 import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
 
+/** Токен пушей устройства (FCM); `null` — пуши не настроены или недоступны. */
+fun interface PushTokens {
+    suspend fun token(): String?
+}
+
 /** Корневое состояние: какой экран показывать, текущий пользователь, справочники, демо-режим. */
 class AppModel(
     api: SmenaApi,
@@ -28,6 +33,8 @@ class AppModel(
     private val makeDemoApi: (Role?) -> SmenaApi,
     /** Отладочная сборка: страница входа провайдера может быть на тестовом сервере. */
     private val allowAnyOAuthHost: Boolean = false,
+    private val push: PushTokens? = null,
+    private val appVersion: String = "",
 ) {
     /** Вход через браузер (Яндекс ID, VK ID), который ждёт возврата `nasmenu://auth`. */
     data class PendingOAuth(val method: AuthMethod, val start: OAuthStart, val linking: Boolean)
@@ -233,7 +240,28 @@ class AppModel(
         return true
     }
 
+    /** Токен, на который сервер шлёт пуши этого аккаунта. */
+    var pushToken: String? by mutableStateOf(null)
+        private set
+
+    /**
+     * Сообщить серверу токен пушей: после входа, при каждом запуске и когда FCM выдал новый токен ([token]).
+     * Ошибки не показываются — без пушей приложение работает как обычно.
+     */
+    suspend fun registerPush(token: String? = null) {
+        if (phase != Phase.Ready && phase != Phase.Registration) return
+        val value = token ?: quietly { push?.token() } ?: return
+        val device = quietly { api.registerDevice(value, "production", appVersion) } ?: return
+        pushToken = value.takeIf { device.platform.isNotEmpty() }
+    }
+
+    /** Пришёл пуш, пока приложение открыто: обновить счётчики (ответ поддержки, акты на подпись). */
+    suspend fun pushReceived() = refreshMe()
+
     suspend fun signOut() {
+        // Пуши этого аккаунта на устройство больше не нужны (сервер забудет токен и при отзыве сессии).
+        pushToken?.let { token -> quietly { api.unregisterDevice(token) } }
+        pushToken = null
         api.logout()
         me = null
         pendingOAuth = null
@@ -249,6 +277,7 @@ class AppModel(
 
     suspend fun deleteAccount(): Boolean {
         attempt({ api.deleteAccount() }) { notice = Notice.error(it) } ?: return false
+        pushToken = null // сервер уже удалил устройства вместе с аккаунтом
         signOut()
         notice = Notice("Аккаунт и персональные данные удалены.", Notice.Style.INFO)
         return true

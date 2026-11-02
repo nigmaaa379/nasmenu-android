@@ -6,6 +6,8 @@ import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BarChart
@@ -124,6 +126,9 @@ object SIcons {
     val cancelShift = Icons.Filled.Cancel
     val chart = Icons.Filled.BarChart
     val unfold = Icons.Filled.UnfoldMore
+    /** Поддержка и обращения. */
+    val support = Icons.Filled.SupportAgent
+    val bell = Icons.Filled.Notifications
 
     // Вкладки
     val tabFeed = Icons.AutoMirrored.Filled.ListAlt
