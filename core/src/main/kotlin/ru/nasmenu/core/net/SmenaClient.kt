@@ -111,6 +111,20 @@ class SmenaClient(
         tokens.clear()
     }
 
+    override suspend fun checkTaxStatus(inn: String?): Me =
+        send("POST", "/me/tax-check", body = json.encodeToJsonElement(TaxCheckRequest.serializer(), TaxCheckRequest(inn)), ser = Me.serializer())
+
+    override suspend fun company(): Company = send("GET", "/me/company", ser = Company.serializer())
+
+    override suspend fun updateCompany(requisites: CompanyRequisites): Me =
+        send("PUT", "/me/company", body = json.encodeToJsonElement(CompanyRequisites.serializer(), requisites), ser = Me.serializer())
+
+    override suspend fun lookupCompany(inn: String): CompanyLookup =
+        send("GET", "/lookup/company", query = listOf("inn" to inn), ser = CompanyLookup.serializer())
+
+    override suspend fun lookupBank(bik: String): BankLookup =
+        send("GET", "/lookup/bank", query = listOf("bik" to bik), ser = BankLookup.serializer())
+
     // Способы входа
 
     override suspend fun linkTelegram(): LoginStart = send("POST", "/me/identities/telegram", ser = LoginStart.serializer())
