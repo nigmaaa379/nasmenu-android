@@ -147,7 +147,7 @@ class ScreensTest {
         compose.onAllNodesWithText("Куда выплачивать", ignoreCase = true).onFirst().assertExists()
         snap("06_wallet")
         tab("Профиль")
-        compose.onAllNodesWithText("Способы входа", ignoreCase = true).onFirst().assertExists()
+        compose.onAllNodesWithText("Все документы", ignoreCase = true).onFirst().assertExists()
         snap("07_profile")
         tab("Админ")
         snap("08_admin")
@@ -221,6 +221,33 @@ class ScreensTest {
         compose.onAllNodesWithText("Открыть спор", ignoreCase = true).onFirst().performClick()
         compose.waitForIdle()
         snap("14_dispute_sheet")
+    }
+
+    /** Документы: принятие оферты при входе, раздел в профиле, акт на подпись. */
+    @Test
+    fun documents() {
+        val demo = { role: Role? -> DemoApi(clock = { now }, registeredAs = role, signedIn = true, offerAccepted = false) }
+        val app = AppModel(DemoApi(clock = { now }, signedIn = true), now = { now }, makeDemoApi = demo)
+        runBlocking { app.enterDemo(Role.WORKER) }
+        show(app)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Принимаю условия", ignoreCase = true).fetchSemanticsNodes().isNotEmpty() }
+        snap("22_offer_sheet")
+        compose.onNodeWithText("Принимаю условия", ignoreCase = true).performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Принимаю условия", ignoreCase = true).fetchSemanticsNodes().isEmpty() }
+        tab("Профиль")
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Все документы", ignoreCase = true))
+        snap("23_profile_documents")
+        compose.onNodeWithText("Все документы", ignoreCase = true).performClick()
+        compose.waitForIdle()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Подпишите", ignoreCase = true).fetchSemanticsNodes().isNotEmpty() }
+        snap("24_documents")
+        compose.onAllNodes(hasClickAction() and hasText("Акт об оказании услуг", substring = true)).onFirst().performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Подписать", ignoreCase = true).onFirst().assertExists()
+        snap("25_document_sheet")
     }
 
     @Test
