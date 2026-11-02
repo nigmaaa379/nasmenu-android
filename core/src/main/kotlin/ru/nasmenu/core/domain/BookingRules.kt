@@ -9,6 +9,7 @@ import ru.nasmenu.core.model.RosterEntry
 import ru.nasmenu.core.model.Rules
 import ru.nasmenu.core.model.Shift
 import ru.nasmenu.core.model.ShiftStatus
+import ru.nasmenu.core.model.TaxInfo
 import java.time.Duration
 import java.time.Instant
 
@@ -118,6 +119,8 @@ sealed interface Bookability {
     data object Cancelled : Bookability
     data object NotWorker : Bookability
     data class Overlaps(val title: String) : Bookability
+    /** Исполнитель не подтвердил статус самозанятого или ИП; [text] — что делать (от сервера). */
+    data class TaxRequired(val text: String) : Bookability
 
     val message: String?
         get() = when (this) {
@@ -127,10 +130,14 @@ sealed interface Bookability {
             Cancelled -> "Смена отменена работодателем."
             NotWorker -> "Записываться на смены могут исполнители."
             is Overlaps -> "Пересекается с вашей сменой «$title»."
+            is TaxRequired -> text
         }
 
     companion object {
-        fun of(shift: Shift, myBooking: BookingRecord?, role: Role?, rules: Rules, now: Instant, conflict: Shift? = null): Bookability =
+        fun of(
+            shift: Shift, myBooking: BookingRecord?, role: Role?, rules: Rules, now: Instant, conflict: Shift? = null,
+            tax: TaxInfo? = null,
+        ): Bookability =
             when {
                 myBooking != null && (myBooking.status.isActive || myBooking.status == BookingStatus.COMPLETED) ->
                     AlreadyBooked(myBooking)
@@ -139,6 +146,7 @@ sealed interface Bookability {
                     Duration.between(now, shift.startsAt).seconds < rules.minBookBeforeMin * 60L -> Closed
                 shift.freeSlots <= 0 -> Full
                 role != Role.WORKER -> NotWorker
+                tax != null && !tax.canBook -> TaxRequired(tax.message.ifBlank { "Брать смены могут только самозанятые или ИП." })
                 conflict != null -> Overlaps(conflict.title)
                 else -> Available
             }
