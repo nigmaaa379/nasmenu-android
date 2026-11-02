@@ -1,6 +1,8 @@
 package ru.nasmenu.core.net
 
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -17,8 +19,9 @@ import java.net.URLEncoder
 import java.time.Instant
 
 /**
- * HTTP-клиент API бота (`/api/v1`). Токен хранится в [TokenStore],
- * при ответе 401 сессия очищается и вызывается [onUnauthorized].
+ * HTTP-клиент API бота (`/api/v1`). Токен хранится в [TokenStore].
+ * Истёкший access-токен продлевается refresh-токеном (один запрос продления на все параллельные вызовы);
+ * если продлить нельзя — сессия очищается и вызывается [onUnauthorized].
  */
 class SmenaClient(
     private val baseUrl: String,
@@ -28,21 +31,48 @@ class SmenaClient(
     private val onUnauthorized: suspend () -> Unit = {},
 ) : SmenaApi {
     private val json = SmenaJson.json
+    private val refreshLock = Mutex()
 
     // Вход
 
     override suspend fun startLogin(): LoginStart = send("POST", "/auth/logins", authorized = false, ser = LoginStart.serializer())
 
-    override suspend fun pollLogin(id: String, secret: String): LoginPoll {
+    override suspend fun pollLogin(id: String, secret: String, code: String?): LoginPoll {
         val response = raw("POST", "/auth/logins/${segment(id)}/session",
-            body = buildJsonObject { put("secret", secret) }, authorized = false)
+            body = buildJsonObject {
+                put("secret", secret)
+                if (code != null) put("code", code)
+            }, authorized = false)
         if (response.status == 202) return LoginPoll.Pending
-        val token = decode(response, SessionToken.serializer())
+        val data = dataObject(response)
+        if ((data["status"] as? JsonPrimitive)?.content == "linked") {
+            return LoginPoll.Linked(decodeElement(data["identity"], Identity.serializer()))
+        }
+        val token = decodeElement(data, SessionToken.serializer())
         tokens.save(token)
         return LoginPoll.Approved(token)
     }
 
-    override suspend fun hasSession(): Boolean = validToken() != null
+    override suspend fun startOtp(channel: OtpChannel, destination: String): OtpChallenge =
+        send("POST", "/auth/otp", body = otpBody(channel, destination), authorized = false, ser = OtpChallenge.serializer())
+
+    override suspend fun verifyOtp(id: String, code: String): SessionToken {
+        val token = send("POST", "/auth/otp/${segment(id)}/session", body = buildJsonObject { put("code", code) },
+            authorized = false, ser = SessionToken.serializer())
+        tokens.save(token)
+        return token
+    }
+
+    override suspend fun startOAuth(provider: String): OAuthStart =
+        send("POST", "/auth/oauth/${segment(provider)}", authorized = false, ser = OAuthStart.serializer())
+
+    /** Сессия есть, если access-токен действует или его можно продлить (без запроса к серверу). */
+    override suspend fun hasSession(): Boolean {
+        val token = tokens.load() ?: return false
+        if (token.isValid(now()) || token.canRefresh(now())) return true
+        tokens.clear()
+        return false
+    }
 
     /**
      * Выход всегда завершается локально; отзыв токена на сервере — по возможности.
@@ -50,7 +80,7 @@ class SmenaClient(
      */
     override suspend fun logout() {
         try {
-            if (validToken() != null) {
+            if (hasSession()) {
                 try {
                     raw("DELETE", "/auth/session", authorized = true, reportsUnauthorized = false)
                 } catch (e: ApiError) {
@@ -79,6 +109,30 @@ class SmenaClient(
     override suspend fun deleteAccount() {
         raw("DELETE", "/me")
         tokens.clear()
+    }
+
+    // Способы входа
+
+    override suspend fun linkTelegram(): LoginStart = send("POST", "/me/identities/telegram", ser = LoginStart.serializer())
+
+    override suspend fun linkOAuth(provider: String): OAuthStart =
+        send("POST", "/me/identities/oauth/${segment(provider)}", ser = OAuthStart.serializer())
+
+    override suspend fun linkOtp(channel: OtpChannel, destination: String): OtpChallenge =
+        send("POST", "/me/identities/otp", body = otpBody(channel, destination), ser = OtpChallenge.serializer())
+
+    override suspend fun confirmLinkOtp(id: String, code: String): Identity {
+        val data = dataObject(raw("POST", "/me/identities/otp/${segment(id)}", body = buildJsonObject { put("code", code) }))
+        return decodeElement(data["identity"], Identity.serializer())
+    }
+
+    override suspend fun unlinkIdentity(id: Long) {
+        raw("DELETE", "/me/identities/$id")
+    }
+
+    private fun otpBody(channel: OtpChannel, destination: String) = buildJsonObject {
+        put("channel", channel.wire)
+        put("destination", destination)
     }
 
     // Смены
@@ -238,18 +292,29 @@ class SmenaClient(
             bytes = body.toString().toByteArray(Charsets.UTF_8)
             headers["Content-Type"] = "application/json; charset=utf-8"
         }
-        if (authorized) {
-            val token = validToken()
-            if (token == null) {
-                if (reportsUnauthorized) onUnauthorized()
-                throw ApiError.Server(401, "unauthorized", "Войдите заново.")
-            }
-            headers["Authorization"] = "Bearer ${token.accessToken}"
+        fun request(token: SessionToken?): HttpRequest {
+            val all = if (token != null) headers + ("Authorization" to "Bearer ${token.accessToken}") else headers
+            return HttpRequest(method, url(path, query), all, bytes)
         }
-        val response = transport.send(HttpRequest(method, url(path, query), headers, bytes))
+        if (!authorized) {
+            val response = transport.send(request(null))
+            if (response.status !in 200..299) throw serverError(response)
+            return response
+        }
+        val token = currentToken()
+        if (token == null) {
+            if (reportsUnauthorized) onUnauthorized()
+            throw ApiError.Server(401, "unauthorized", "Войдите заново.")
+        }
+        var response = transport.send(request(token))
+        if (response.status == 401) {
+            // Токен отозван или часы телефона отстают — пробуем продлить один раз и повторить запрос.
+            val fresh = refreshed(token, force = true)
+            if (fresh != null) response = transport.send(request(fresh))
+        }
         if (response.status !in 200..299) {
             val error = serverError(response)
-            if (authorized && error.isUnauthorized) {
+            if (error.isUnauthorized) {
                 tokens.clear()
                 if (reportsUnauthorized) onUnauthorized()
             }
@@ -258,13 +323,44 @@ class SmenaClient(
         return response
     }
 
-    private suspend fun validToken(): SessionToken? {
+    /** Действующий токен; истёкший продлевается. `null` — сессии нет. */
+    private suspend fun currentToken(): SessionToken? {
         val token = tokens.load() ?: return null
-        if (!token.expiresAt.isAfter(now())) {
+        if (token.isValid(now())) return token
+        return refreshed(token, force = false)
+    }
+
+    /**
+     * Продление сессии. Параллельные запросы ждут одно продление: refresh-токен одноразовый,
+     * а повтор старого токена сервер считает кражей и отзывает сессию.
+     * Сетевая ошибка пробрасывается и не стирает сессию — продлить можно позже.
+     */
+    private suspend fun refreshed(stale: SessionToken, force: Boolean): SessionToken? = refreshLock.withLock {
+        val current = tokens.load() ?: return@withLock null
+        // Пока ждали блокировку, другой запрос уже продлил сессию.
+        if (current.accessToken != stale.accessToken && current.isValid(now())) return@withLock current
+        if (!force && current.isValid(now())) return@withLock current
+        val refreshToken = current.refreshToken
+        if (refreshToken == null || !current.canRefresh(now())) {
             tokens.clear()
-            return null
+            return@withLock null
         }
-        return token
+        // Не отменяем на середине: сервер уже мог выдать новую пару — её нужно сохранить.
+        withContext(NonCancellable) { exchangeRefresh(refreshToken) }
+    }
+
+    private suspend fun exchangeRefresh(refreshToken: String): SessionToken? {
+        val body = buildJsonObject { put("refresh_token", refreshToken) }.toString().toByteArray(Charsets.UTF_8)
+        val response = transport.send(HttpRequest("POST", url("/auth/refresh", emptyList()),
+            mapOf("Accept" to "application/json", "Content-Type" to "application/json; charset=utf-8"), body))
+        return when {
+            response.status in 200..299 -> decode(response, SessionToken.serializer()).also { tokens.save(it) }
+            response.status == 401 -> {
+                tokens.clear()
+                null
+            }
+            else -> throw serverError(response)
+        }
     }
 
     private fun url(path: String, query: List<Pair<String, String>>): String {

@@ -32,7 +32,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SmenaClientTest {
-    private val token = SessionToken("t", expiresAt = Instant.now().plus(1, ChronoUnit.DAYS), telegramId = 1)
+    private val token = SessionToken("t", expiresAt = Instant.now().plus(1, ChronoUnit.DAYS), userId = 1)
 
     private fun client(tokens: MemoryTokenStore = MemoryTokenStore(token), reply: (HttpRequest) -> HttpResponse) =
         SmenaClient("https://api.example.ru", tokens, transport = HttpTransport { reply(it) })
