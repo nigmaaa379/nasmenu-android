@@ -30,7 +30,7 @@ class AppEnvironment(
     var serverUrl: String
         get() {
             val saved = prefs.getString(SERVER_KEY, null) ?: return defaultServer
-            return (ServerAddress.parse(saved) as? Checked.Ok)?.value ?: defaultServer
+            return (ServerAddress.parse(saved, allowPrivateNetwork = BuildConfig.DEBUG) as? Checked.Ok)?.value ?: defaultServer
         }
         set(value) {
             if (value == defaultServer) prefs.edit().remove(SERVER_KEY).apply() else prefs.edit().putString(SERVER_KEY, value).apply()

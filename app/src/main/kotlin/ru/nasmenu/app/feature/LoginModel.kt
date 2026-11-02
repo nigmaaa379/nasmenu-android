@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import ru.nasmenu.core.domain.SafeLinks
 import ru.nasmenu.core.model.LoginPoll
 import ru.nasmenu.core.model.LoginStart
 import ru.nasmenu.core.net.ApiError
@@ -39,12 +40,26 @@ class LoginModel(
 
     val isWaiting: Boolean get() = state is State.Waiting
 
-    /** Создаёт вход и запускает опрос. Возвращает ссылки, которые нужно открыть (Telegram или t.me). */
+    /**
+     * Создаёт вход и запускает опрос. Возвращает ссылки, которые нужно открыть (Telegram или t.me).
+     * Повторное нажатие, пока вход создаётся, игнорируется — иначе запустились бы два опроса.
+     */
     suspend fun start(): LoginStart? {
+        if (state is State.Starting) return null
         cancel()
         state = State.Starting
-        val login = attempt({ api.startLogin() }) { state = State.Failed(it.userMessage) } ?: return null
+        val login = try {
+            attempt({ api.startLogin() }) { state = State.Failed(it.userMessage) } ?: return null
+        } catch (e: CancellationException) {
+            state = State.Idle
+            throw e
+        }
+        if (!SafeLinks.isTelegramLink(login.appLink) && !SafeLinks.isTelegramLink(login.deepLink)) {
+            state = State.Failed("Сервер вернул некорректную ссылку для входа. Проверьте адрес сервера.")
+            return null
+        }
         state = State.Waiting(login)
+        pollJob?.cancel()
         pollJob = scope.launch { poll(login) }
         return login
     }
@@ -101,7 +116,7 @@ class LoginModel(
                         return
                     }
                 }
-            } catch (e: Throwable) {
+            } catch (e: Exception) {
                 state = State.Failed(e.userMessage)
                 return
             }

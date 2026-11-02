@@ -13,12 +13,27 @@ data class Notice(val text: String, val style: Style = Style.SUCCESS, val id: St
     }
 }
 
-/** Выполняет запрос и превращает ошибку в текст. Отмену (уход с экрана) молча игнорирует. */
-internal suspend fun <T> attempt(operation: suspend () -> T, onError: (Throwable) -> Unit): T? = try {
+/**
+ * Выполняет запрос и превращает ошибку в текст. Отмена (уход с экрана) пробрасывается дальше,
+ * а не считается ошибкой; `Error` (OutOfMemoryError и т. п.) не перехватывается.
+ */
+internal suspend fun <T> attempt(operation: suspend () -> T, onError: (Exception) -> Unit): T? = try {
     operation()
 } catch (e: CancellationException) {
     throw e
-} catch (e: Throwable) {
+} catch (e: Exception) {
     onError(e)
+    null
+}
+
+/**
+ * Тихая попытка: ошибка → `null`. В отличие от `runCatching`, не глотает [CancellationException] —
+ * иначе отменённая корутина продолжила бы работу как будто запрос просто не удался.
+ */
+internal inline fun <T> quietly(block: () -> T): T? = try {
+    block()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
     null
 }

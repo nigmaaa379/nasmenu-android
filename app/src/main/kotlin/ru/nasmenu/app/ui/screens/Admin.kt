@@ -28,6 +28,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import ru.nasmenu.app.feature.AdminModel
+import kotlinx.coroutines.launch
+import ru.nasmenu.app.ui.design.ConfirmDialog
+import ru.nasmenu.app.ui.design.LocalAppScope
+import ru.nasmenu.core.model.AdminPayout
 import ru.nasmenu.app.ui.design.AsyncButton
 import ru.nasmenu.app.ui.design.ButtonKind
 import ru.nasmenu.app.ui.design.CardSectionTitle
@@ -59,13 +63,15 @@ import ru.nasmenu.core.domain.title
 import ru.nasmenu.core.model.AdminDispute
 import ru.nasmenu.core.model.AdminStats
 import ru.nasmenu.core.model.BookingStatus
-import ru.nasmenu.core.net.SmenaJson
 
 /** Панель администратора: сводка, проверка компаний, выплаты, блокировка. */
 @Composable
 fun AdminScreen(state: MainTabsState) {
     val model = state.admin
     var resolveTarget by remember { mutableStateOf<AdminDispute?>(null) }
+    var paidTarget by remember { mutableStateOf<AdminPayout?>(null) }
+    var confirmBlock by remember { mutableStateOf(false) }
+    val scope = LocalAppScope.current
     LaunchedEffect(Unit) { model.load() }
     GroundScreen(
         title = "Админ",
@@ -81,8 +87,8 @@ fun AdminScreen(state: MainTabsState) {
                 item { StatsReceipt(stats) }
                 disputes(model) { resolveTarget = it }
                 employers(model)
-                payouts(model)
-                item { BlockCard(model) }
+                payouts(model) { paidTarget = it }
+                item { BlockCard(model) { confirmBlock = true } }
             }
             error != null -> item { ErrorState(error) { model.load() } }
             else -> item { LoadingState() }
@@ -91,6 +97,23 @@ fun AdminScreen(state: MainTabsState) {
     resolveTarget?.let { dispute ->
         ResolveDisputeSheet(dispute, onResolve = { amount, comment -> model.resolve(dispute, amount, comment) },
             onDismiss = { resolveTarget = null })
+    }
+    // Необратимые действия админа — только после подтверждения.
+    paidTarget?.let { payout ->
+        ConfirmDialog(
+            "Отметить выплату?",
+            "${payout.worker.name} — ${Format.money(payout.amount)} по СБП на ${Format.phone(payout.worker.phone)}. " +
+                "Отмечайте только после перевода: отменить отметку нельзя.",
+            "Выплачено", "Не сейчас", onConfirm = { scope.launch { model.markPaid(payout) } }, onDismiss = { paidTarget = null },
+            destructive = false,
+        )
+    }
+    if (confirmBlock) {
+        ConfirmDialog(
+            "Заблокировать пользователя?",
+            "Telegram ID ${model.userIdDraft}. Активные записи пользователя будут отменены.",
+            "Заблокировать", "Не блокировать", onConfirm = { scope.launch { model.setBlocked(true) } }, onDismiss = { confirmBlock = false },
+        )
     }
 }
 
@@ -206,7 +229,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.employers(model: Admi
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.payouts(model: AdminModel) {
+private fun androidx.compose.foundation.lazy.LazyListScope.payouts(model: AdminModel, markPaid: (AdminPayout) -> Unit) {
     item { SectionHeading("Выплаты", Modifier.padding(top = 8.dp)) }
     val pending = model.payouts
     if (pending.items.isEmpty()) {
@@ -231,14 +254,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.payouts(model: AdminM
             LeaderRow("Банк", payout.worker.bank ?: "не указан", icon = SIcons.bank)
             LeaderRow("ИНН", payout.worker.inn, icon = SIcons.document)
             LeaderRow("Смена", "${payout.shift.title}, ${Format.dayMonth(payout.shift.startsAt)}", icon = SIcons.calendar)
-            AsyncButton("Выплачено", action = { model.markPaid(payout) }, kind = ButtonKind.INK, compact = true, icon = SIcons.success,
+            SmenaButton("Выплачено", onClick = { markPaid(payout) }, kind = ButtonKind.INK, compact = true, icon = SIcons.success,
                 enabled = !model.isBusy("payout-${payout.id}"))
         }
     }
 }
 
 @Composable
-private fun BlockCard(model: AdminModel) {
+private fun BlockCard(model: AdminModel, askBlock: () -> Unit) {
     val empty = model.userIdDraft.isBlank()
     PaperCard(Modifier.padding(top = 8.dp)) {
         CardSectionTitle("Блокировка")
@@ -247,14 +270,17 @@ private fun BlockCard(model: AdminModel) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            AsyncButton("Заблокировать", action = { model.setBlocked(true) }, kind = ButtonKind.DANGER, compact = true, enabled = !empty)
+            SmenaButton("Заблокировать", onClick = askBlock, kind = ButtonKind.DANGER, compact = true, enabled = !empty)
             AsyncButton("Разблокировать", action = { model.setBlocked(false) }, kind = ButtonKind.OUTLINE, compact = true, enabled = !empty)
         }
     }
 }
 
-private fun statusTitle(wire: String): String =
-    runCatching { SmenaJson.json.decodeFromString(BookingStatus.serializer(), "\"$wire\"").title }.getOrDefault(wire)
+/** Название статуса записи по его имени в API (`late_cancel` → «Поздняя отмена»); неизвестный статус — как есть. */
+private fun statusTitle(wire: String): String {
+    val index = BookingStatus.serializer().descriptor.getElementIndex(wire)
+    return BookingStatus.entries.getOrNull(index)?.title ?: wire
+}
 
 /** Статистика сервиса чеком. */
 @Composable

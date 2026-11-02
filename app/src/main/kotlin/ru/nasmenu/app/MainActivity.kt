@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.nasmenu.app.env.AppEnvironment
 import ru.nasmenu.app.feature.AppModel
+import ru.nasmenu.app.BuildConfig
 import ru.nasmenu.app.ui.design.LocalAppScope
 import ru.nasmenu.app.ui.screens.AppRoot
 import ru.nasmenu.app.ui.theme.SmenaTheme
@@ -62,7 +63,8 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
-        model.launch(intent?.getStringExtra(DEMO_EXTRA))
+        // Запуск сразу в демо — только для отладочной сборки (скриншоты, ручные проверки), не для релиза.
+        model.launch(if (BuildConfig.DEBUG) intent?.getStringExtra(DEMO_EXTRA) else null)
         setContent {
             SmenaTheme {
                 CompositionLocalProvider(LocalAppScope provides model.viewModelScope) {

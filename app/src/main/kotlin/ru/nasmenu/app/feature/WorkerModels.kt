@@ -136,7 +136,7 @@ class ShiftDetailModel(
         errorMessage = null
         try {
             // Свои записи нужны только исполнителю; если запрос не удался, пересечение всё равно проверит сервер.
-            val mine = if (role == Role.WORKER) async { runCatching { api.myBookings(BookingScope.ACTIVE, 50) }.getOrNull() } else null
+            val mine = if (role == Role.WORKER) async { quietly { api.myBookings(BookingScope.ACTIVE, 50) } } else null
             val loaded = attempt({ api.shift(shiftId) }) { errorMessage = it.userMessage }
             if (loaded != null) detail = loaded
             mine?.await()?.let { activeBookings = it }

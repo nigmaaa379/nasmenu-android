@@ -30,7 +30,14 @@ object SmenaJson {
 }
 
 @Serializable
-internal data class ListMeta(val hasMore: Boolean? = null, val offset: Int? = null, val count: Int? = null, val total: Int? = null)
+internal data class ListMeta(
+    val hasMore: Boolean? = null,
+    val offset: Int? = null,
+    val count: Int? = null,
+    val total: Int? = null,
+    /** Число открытых споров (`/admin/disputes`). */
+    val open: Int? = null,
+)
 
 @Serializable
 internal data class ErrorBody(val code: String, val message: String, val details: List<FieldError>? = null)

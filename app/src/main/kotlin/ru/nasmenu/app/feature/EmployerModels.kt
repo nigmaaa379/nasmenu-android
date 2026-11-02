@@ -7,7 +7,9 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import ru.nasmenu.app.BuildConfig
 import ru.nasmenu.core.domain.Format
+import ru.nasmenu.core.domain.SafeLinks
 import ru.nasmenu.core.domain.MoscowTime
 import ru.nasmenu.core.domain.RosterActions
 import ru.nasmenu.core.domain.canBeCancelledByOwner
@@ -260,7 +262,15 @@ class RosterModel(
             val state = attempt({ api.startFunding(shift.id) }) { notice = Notice.error(it) } ?: return
             apply(state)
             when (state.funding.status) {
-                FundingStatus.PENDING -> paymentUrl = state.funding.confirmationUrl
+                FundingStatus.PENDING -> {
+                    val url = state.funding.confirmationUrl
+                    // Открываем только страницу платёжного партнёра: ссылка с сервера не должна вести куда угодно.
+                    if (SafeLinks.isPaymentUrl(url, allowAnyHttpsHost = BuildConfig.DEBUG)) {
+                        paymentUrl = url
+                    } else {
+                        notice = Notice("Сервер вернул некорректную ссылку на оплату. Обратитесь в поддержку.", Notice.Style.ERROR)
+                    }
+                }
                 FundingStatus.FUNDED -> notice = Notice("Смена оплачена — теперь её видят исполнители.")
                 else -> Unit
             }

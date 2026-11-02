@@ -75,7 +75,7 @@ class AppModel(
             } else {
                 phase = Phase.Failed(e.userMessage)
             }
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             phase = Phase.Failed(e.userMessage)
         }
     }
@@ -102,7 +102,7 @@ class AppModel(
     /** Тихо обновить профиль (штрафы, рейтинг, блокировка) — без смены экрана при ошибке сети. */
     suspend fun refreshMe() {
         if (phase != Phase.Ready) return
-        val current = runCatching { api.me() }.getOrNull() ?: return
+        val current = quietly { api.me() } ?: return
         me = current
     }
 
@@ -139,7 +139,7 @@ class AppModel(
         isDemo = true
         meta = null
         phase = Phase.Launching
-        runCatching { api.pollLogin("demo", "demo") }
+        quietly { api.pollLogin("demo", "demo") }
         if (!loadMeta()) return
         loadMe()
     }
