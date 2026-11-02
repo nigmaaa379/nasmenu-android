@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
@@ -17,10 +18,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import ru.nasmenu.app.env.AppEnvironment
 import ru.nasmenu.app.feature.AppModel
+import ru.nasmenu.app.feature.CompanyFormModel
+import ru.nasmenu.app.feature.Notice
 import ru.nasmenu.app.ui.design.AsyncButton
 import ru.nasmenu.app.ui.design.ButtonKind
 import ru.nasmenu.app.ui.design.CardSectionTitle
@@ -28,6 +32,7 @@ import ru.nasmenu.app.ui.design.CityPicker
 import ru.nasmenu.app.ui.design.ConfirmDialog
 import ru.nasmenu.app.ui.design.DashedDivider
 import ru.nasmenu.app.ui.design.DoubleRule
+import ru.nasmenu.app.ui.design.FieldError
 import ru.nasmenu.app.ui.design.FormField
 import ru.nasmenu.app.ui.design.GroundScreen
 import ru.nasmenu.app.ui.design.InfoNote
@@ -40,17 +45,23 @@ import ru.nasmenu.app.ui.design.ReceiptTitle
 import ru.nasmenu.app.ui.design.SIcons
 import ru.nasmenu.app.ui.design.SText
 import ru.nasmenu.app.ui.design.SmenaButton
+import ru.nasmenu.app.ui.design.SmenaSheet
+import ru.nasmenu.app.ui.design.SmenaTextField
 import ru.nasmenu.app.ui.design.ToggleRow
 import ru.nasmenu.app.ui.design.semanticsHeading
 import ru.nasmenu.app.ui.theme.TextRole
 import ru.nasmenu.app.ui.theme.Theme
 import ru.nasmenu.core.domain.Format
+import ru.nasmenu.core.domain.Requisites
 import ru.nasmenu.core.domain.StatusTone
 import ru.nasmenu.core.model.AuthMethod
+import ru.nasmenu.core.model.Company
 import ru.nasmenu.core.model.Identity
 import ru.nasmenu.core.model.OtpChannel
 import ru.nasmenu.core.model.Profile
 import ru.nasmenu.core.model.ProfileUpdate
+import ru.nasmenu.core.model.TaxInfo
+import ru.nasmenu.core.model.TaxStatus
 
 /** Профиль: анкета чеком, настройки уведомлений и города, выход и удаление аккаунта. */
 @Composable
@@ -64,6 +75,9 @@ fun ProfileScreen(app: AppModel, env: AppEnvironment) {
             item { InfoNote("Демо-режим: данные выдуманные и не уходят на сервер.", icon = SIcons.demo, tone = StatusTone.ACCENT) }
         }
         item { ProfileReceipt(profile, app.me?.telegramId) }
+        val tax = profile.tax
+        if (profile.isWorker && tax != null) item { TaxCard(app, tax) }
+        if (profile.isEmployer) item { CompanyCard(app, profile.company) }
         item { SignInMethods(app) }
         item { Settings(app, profile) }
         item {
@@ -130,6 +144,105 @@ private fun Settings(app: AppModel, profile: Profile) {
                 }
             }
         }
+    }
+}
+
+/** Статус самозанятого или ИП: без него смены не взять. Здесь же — «Мой налог» и повторная проверка. */
+@Composable
+private fun TaxCard(app: AppModel, tax: TaxInfo) {
+    val c = Theme.colors
+    val uri = LocalUriHandler.current
+    var editInn by remember { mutableStateOf(false) }
+    var inn by remember { mutableStateOf("") }
+    PaperCard {
+        CardSectionTitle("Статус самозанятого")
+        LeaderRow("Статус", icon = SIcons.verified) {
+            when (tax.status) {
+                TaxStatus.CONFIRMED -> MarkedText(tax.formTitle ?: "Подтверждён", TextRole.BODY_BOLD)
+                TaxStatus.NOT_REGISTERED -> SText("Не найден в ФНС", TextRole.BODY_BOLD, color = c.negative)
+                TaxStatus.PENDING -> SText("Проверяем", TextRole.BODY_BOLD, color = c.ink)
+                TaxStatus.ERROR -> SText("ФНС не ответила", TextRole.BODY_BOLD, color = c.ink)
+            }
+        }
+        tax.ogrnip?.takeIf { it.isNotEmpty() }?.let { LeaderRow("ОГРНИП", it, icon = SIcons.document) }
+        tax.checkedAt?.let { LeaderRow("Проверено", Format.dateTime(it), icon = SIcons.clock) }
+        if (tax.message.isNotEmpty()) {
+            InfoNote(tax.message, icon = if (tax.canBook) SIcons.success else SIcons.info, tone = when {
+                tax.canBook -> StatusTone.POSITIVE
+                tax.status == TaxStatus.NOT_REGISTERED -> StatusTone.NEGATIVE
+                else -> StatusTone.NEUTRAL
+            })
+        }
+        if (!tax.canBook) {
+            if (tax.status == TaxStatus.NOT_REGISTERED && tax.myTaxUrl.startsWith("https://")) {
+                SmenaButton("Открыть «Мой налог»", onClick = { runCatching { uri.openUri(tax.myTaxUrl) } }, kind = ButtonKind.PINK,
+                    icon = SIcons.link, modifier = Modifier.fillMaxWidth())
+            }
+            if (editInn) {
+                FormField("ИНН", hint = "12 цифр — как в «Мой налог»") {
+                    SmenaTextField(inn, onValueChange = { inn = it }, placeholder = "123456789012",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                }
+            }
+            AsyncButton("Проверить снова", action = {
+                if (app.checkTax(inn.trim().takeIf { editInn && it.isNotEmpty() })) {
+                    editInn = false
+                    inn = ""
+                }
+            }, kind = ButtonKind.OUTLINE, icon = SIcons.verified, modifier = Modifier.fillMaxWidth())
+            if (!editInn && tax.status == TaxStatus.NOT_REGISTERED) {
+                SmenaButton("Исправить ИНН", onClick = { editInn = true }, kind = ButtonKind.GHOST, compact = true)
+            }
+        }
+    }
+}
+
+/** Реквизиты компании: что попадёт в договор и акты; изменить — в листе с той же формой, что при регистрации. */
+@Composable
+private fun CompanyCard(app: AppModel, company: Company?) {
+    val c = Theme.colors
+    var editing by remember { mutableStateOf(false) }
+    PaperCard {
+        CardSectionTitle("Реквизиты")
+        if (company == null) {
+            InfoNote("Реквизиты не заполнены — без них компанию не проверить и договор с исполнителями не заключить.",
+                icon = SIcons.warning, tone = StatusTone.NEGATIVE)
+            SmenaButton("Заполнить реквизиты", onClick = { editing = true }, kind = ButtonKind.PINK, modifier = Modifier.fillMaxWidth())
+        } else {
+            SText(company.fullName, TextRole.BODY_BOLD, color = c.ink)
+            LeaderRow("ИНН", company.inn, icon = SIcons.document)
+            if (!company.isIndividual && company.kpp.isNotEmpty()) LeaderRow("КПП", company.kpp)
+            LeaderRow(if (company.isIndividual) "ОГРНИП" else "ОГРН", company.ogrn)
+            LeaderRow("Подписант", company.signatoryName, icon = SIcons.person)
+            LeaderRow("Основание", company.signatoryBasisTitle.ifEmpty { company.signatoryBasis })
+            LeaderRow("Банк", company.bankName, icon = SIcons.bank)
+            LeaderRow("Р/с", Requisites.formatAccount(company.account))
+            LeaderRow("Почта", company.docEmail, icon = SIcons.mail)
+            InfoNote(
+                if (company.fromRegistry) "Сверено с ЕГРЮЛ/ЕГРИП." else "Введено вручную — сверит администратор при проверке.",
+                icon = if (company.fromRegistry) SIcons.verified else SIcons.info,
+                tone = if (company.fromRegistry) StatusTone.POSITIVE else StatusTone.NEUTRAL,
+            )
+            SmenaButton("Изменить реквизиты", onClick = { editing = true }, kind = ButtonKind.OUTLINE, compact = true)
+        }
+    }
+    if (editing) CompanySheet(app, company) { editing = false }
+}
+
+@Composable
+private fun CompanySheet(app: AppModel, company: Company?, onClose: () -> Unit) {
+    val meta = app.meta ?: return
+    val model = remember { CompanyFormModel(app.api, meta.company, company, signatoryPrefill = app.profile?.fullName.orEmpty()) }
+    SmenaSheet("Реквизиты", onDismiss = onClose, closeLabel = "Отмена") { handle ->
+        CompanyFields(model)
+        model.errorMessage?.let { FieldError(it) }
+        AsyncButton("Сохранить", action = {
+            model.save()?.let {
+                app.update(it)
+                app.notice = Notice("Реквизиты сохранены.")
+                handle.dismiss()
+            }
+        }, kind = ButtonKind.INK, modifier = Modifier.fillMaxWidth())
     }
 }
 

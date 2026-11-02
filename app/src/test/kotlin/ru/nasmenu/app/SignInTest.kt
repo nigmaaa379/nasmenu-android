@@ -13,14 +13,17 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.nasmenu.app.feature.AppModel
+import ru.nasmenu.app.feature.CompanyFormModel
 import ru.nasmenu.app.feature.OtpModel
 import ru.nasmenu.app.feature.RegistrationModel
 import ru.nasmenu.core.demo.DemoApi
 import ru.nasmenu.core.demo.DemoMeta
 import ru.nasmenu.core.domain.MoscowTime
+import ru.nasmenu.core.domain.Validation
 import ru.nasmenu.core.model.AuthMethod
 import ru.nasmenu.core.model.OtpChannel
 import ru.nasmenu.core.model.Prefill
+import ru.nasmenu.core.model.Role
 import ru.nasmenu.core.net.HttpRequest
 import ru.nasmenu.core.net.HttpResponse
 import ru.nasmenu.core.net.HttpTransport
@@ -128,5 +131,48 @@ class SignInTest {
         // Несовершеннолетнему дату не подставляем.
         val young = RegistrationModel(DemoApi(), DemoMeta.meta, { now }, Prefill(birthDate = "2015-01-01"))
         assertEquals(2001, MoscowTime.zoned(young.birthDate).year)
+    }
+
+    @Test fun companyFormLooksUpInnAndBik() = runBlocking {
+        val form = CompanyFormModel(DemoApi(signedIn = true), DemoMeta.meta.company)
+        form.inn = "7707083893"
+        assertTrue(form.innReadyForLookup)
+        form.findByInn()
+        assertEquals("770701001", form.kpp)
+        assertTrue(form.fullName.startsWith("Общество"))
+        assertEquals("Петров Пётр Петрович", form.signatoryName)
+        assertTrue(!form.innReadyForLookup)
+        form.bik = "044525225"
+        form.findBank()
+        assertEquals("ПАО Сбербанк", form.bankName)
+        assertEquals("30101810400000000225", form.corrAccount)
+        // ИП: основание «Запись в ЕГРИП», КПП не нужен.
+        form.selectForm("ip")
+        assertEquals("egrip", form.signatoryBasis)
+        assertEquals("", form.kpp)
+        form.inn = "7728168971"
+        form.selectForm("ooo")
+        form.findByInn()
+        assertNotNull(form.lookupWarning)
+    }
+
+    @Test fun employerRegistrationSendsRequisites() = runBlocking {
+        val model = RegistrationModel(DemoApi(signedIn = true), DemoMeta.meta, { now })
+        model.role = Role.EMPLOYER
+        model.consent = true
+        model.phone = "+79787654321"
+        assertNull(model.submit())
+        assertTrue(model.company.issues.containsKey("company.inn"))
+        val form = model.company
+        form.inn = "7707083893"
+        form.findByInn()
+        form.bik = "044525225"
+        form.findBank()
+        form.account = Validation.withAccountKey("044525225", "40702810000000012345")
+        form.docEmail = "docs@example.ru"
+        val me = model.submit()
+        assertNotNull(me)
+        assertEquals("7707083893", me!!.profile?.company?.inn)
+        assertEquals("Петров Пётр Петрович", me.profile?.fullName)
     }
 }

@@ -19,7 +19,7 @@ import ru.nasmenu.core.net.userMessage
 import java.time.Instant
 import java.time.LocalDate
 
-/** Регистрация исполнителя (самозанятый) или работодателя. Ошибки сервера по полям — там же, где локальные. */
+/** Регистрация исполнителя (самозанятый или ИП) или компании с реквизитами. Ошибки сервера по полям — там же, где локальные. */
 class RegistrationModel(
     private val api: SmenaApi,
     val meta: Meta,
@@ -35,8 +35,10 @@ class RegistrationModel(
     var phone by mutableStateOf(prefill?.phone?.let { Validation.phone(it).valueOrNull()?.let(Format::phone) }.orEmpty())
     var city by mutableStateOf(meta.cities.firstOrNull()?.name ?: "")
     var inn by mutableStateOf("")
-    var companyName by mutableStateOf("")
+    /** Контактное лицо компании; пусто — подписант договора. */
     var contactName by mutableStateOf(prefill?.fullName?.trim().orEmpty())
+    /** Реквизиты компании — для договоров и актов. */
+    val company = CompanyFormModel(api, meta.company, signatoryPrefill = prefill?.fullName?.trim().orEmpty())
     var consent by mutableStateOf(false)
 
     val issues = mutableStateMapOf<String, String>()
@@ -64,7 +66,7 @@ class RegistrationModel(
     fun validate(): Boolean {
         issues.clear()
         makeRequest()
-        return issues.isEmpty()
+        return issues.isEmpty() && (role == Role.WORKER || company.issues.isEmpty())
     }
 
     private sealed interface Request {
@@ -88,12 +90,12 @@ class RegistrationModel(
                 } else null
             }
             Role.EMPLOYER -> {
-                val company = Validation.name(companyName, field = "company_name", label = "Название компании").collect(found)
-                val contact = Validation.name(contactName, field = "contact_name", label = "Контактное лицо").collect(found)
-                val innValue = Validation.inn(inn, personOnly = false).collect(found)
-                if (company != null && contact != null && phoneValue != null && innValue != null && found.isEmpty()) {
-                    Request.Employer(EmployerRegistration(consent = consent, companyName = company, contactName = contact,
-                        phone = phoneValue, city = city, inn = innValue))
+                val requisites = company.collect()
+                val contact = if (contactName.isBlank()) "" else
+                    Validation.name(contactName, field = "contact_name", label = "Контактное лицо").collect(found)
+                if (requisites != null && contact != null && phoneValue != null && found.isEmpty()) {
+                    Request.Employer(EmployerRegistration(consent = consent, contactName = contact,
+                        phone = phoneValue, city = city, company = requisites))
                 } else null
             }
         }
@@ -106,7 +108,10 @@ class RegistrationModel(
     suspend fun submit(): Me? {
         if (isSubmitting) return null
         errorMessage = null
-        val request = makeRequest() ?: return null
+        val request = makeRequest() ?: run {
+            if (issues.isEmpty() && company.issues.isNotEmpty()) errorMessage = "Проверьте отмеченные поля реквизитов."
+            return null
+        }
         isSubmitting = true
         try {
             return attempt({
@@ -116,7 +121,8 @@ class RegistrationModel(
                 }
             }) { error ->
                 val fields = (error as? ApiError)?.fieldErrors ?: emptyMap()
-                fields.forEach { (k, v) -> issues.putIfAbsent(k, v) }
+                fields.filterKeys { !it.startsWith("company.") }.forEach { (k, v) -> issues.putIfAbsent(k, v) }
+                company.absorb(fields)
                 errorMessage = if (fields.isEmpty()) error.userMessage else "Проверьте отмеченные поля."
             }
         } finally {

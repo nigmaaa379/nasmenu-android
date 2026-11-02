@@ -63,7 +63,7 @@ import java.time.Instant
 fun ShiftDetailScreen(route: Route.ShiftDetail, state: MainTabsState) {
     val app = state.app
     val model = remember(route.shiftId) {
-        ShiftDetailModel(app.api, route.shiftId, route.preview, app.role, app.rules, app.now)
+        ShiftDetailModel(app.api, route.shiftId, route.preview, app.role, app.rules, app.now, { app.profile?.tax }, app::refreshMe)
     }
     LaunchedEffect(model) { model.load() }
     val rules = app.rules
@@ -152,6 +152,10 @@ private fun DetailActionBar(model: ShiftDetailModel, state: MainTabsState) {
                 }
                 if (bookability is Bookability.Overlaps) {
                     SmenaButton("Открыть «Мои смены»", onClick = { router.selection = MainTab.BOOKINGS }, kind = ButtonKind.PAPER,
+                        modifier = Modifier.fillMaxWidth())
+                }
+                if (bookability is Bookability.TaxRequired) {
+                    SmenaButton("Подтвердить статус в профиле", onClick = { router.selection = MainTab.PROFILE }, kind = ButtonKind.PINK,
                         modifier = Modifier.fillMaxWidth())
                 }
             }

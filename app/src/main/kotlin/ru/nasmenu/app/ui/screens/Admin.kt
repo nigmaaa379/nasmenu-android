@@ -40,6 +40,7 @@ import ru.nasmenu.app.ui.design.DoubleRule
 import ru.nasmenu.app.ui.design.ErrorState
 import ru.nasmenu.app.ui.design.FormField
 import ru.nasmenu.app.ui.design.GroundScreen
+import ru.nasmenu.app.ui.design.InfoNote
 import ru.nasmenu.app.ui.design.LeaderRow
 import ru.nasmenu.app.ui.design.LoadingState
 import ru.nasmenu.app.ui.design.MarkedText
@@ -58,6 +59,8 @@ import ru.nasmenu.app.ui.theme.TextRole
 import ru.nasmenu.app.ui.theme.Theme
 import ru.nasmenu.core.domain.DisputeVerdict
 import ru.nasmenu.core.domain.Format
+import ru.nasmenu.core.domain.Requisites
+import ru.nasmenu.core.domain.StatusTone
 import ru.nasmenu.core.domain.rosterTitle
 import ru.nasmenu.core.domain.title
 import ru.nasmenu.core.model.AdminDispute
@@ -219,9 +222,31 @@ private fun androidx.compose.foundation.lazy.LazyListScope.employers(model: Admi
             LeaderRow("Телефон", Format.phone(user.phone), icon = SIcons.phone)
             LeaderRow("Город", user.city, icon = SIcons.pin)
             LeaderRow("ИНН", user.inn, icon = SIcons.document)
+            val company = user.company
+            if (company == null) {
+                InfoNote("Реквизиты не заполнены — подтвердить компанию пока нельзя.", icon = SIcons.warning, tone = StatusTone.NEGATIVE)
+            } else {
+                DashedDivider()
+                SText(company.fullName, TextRole.BODY_BOLD, color = Theme.colors.ink)
+                if (!company.isIndividual && company.kpp.isNotEmpty()) LeaderRow("КПП", company.kpp)
+                LeaderRow(if (company.isIndividual) "ОГРНИП" else "ОГРН", company.ogrn)
+                if (company.legalAddress.isNotEmpty()) LeaderRow("Адрес", company.legalAddress, icon = SIcons.pin)
+                LeaderRow("Подписант", "${company.signatoryName}, ${company.signatoryPosition}")
+                LeaderRow("Основание", (company.signatoryBasisTitle.ifEmpty { company.signatoryBasis }) +
+                    company.signatoryDoc.takeIf { it.isNotEmpty() }?.let { " $it" }.orEmpty())
+                LeaderRow("Банк", "${company.bankName}, БИК ${company.bik}", icon = SIcons.bank)
+                LeaderRow("Р/с", Requisites.formatAccount(company.account))
+                LeaderRow("Почта", company.docEmail, icon = SIcons.mail)
+                InfoNote(
+                    if (company.fromRegistry) "Сверено с ЕГРЮЛ/ЕГРИП${company.registryStatus.takeIf { it.isNotEmpty() }?.let { ": $it" }.orEmpty()}."
+                    else "Введено вручную — сверьте с выпиской ЕГРЮЛ/ЕГРИП.",
+                    icon = if (company.fromRegistry) SIcons.verified else SIcons.warning,
+                    tone = if (company.fromRegistry) StatusTone.POSITIVE else StatusTone.ACCENT,
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 AsyncButton("Проверена", action = { model.verify(user) }, kind = ButtonKind.INK, compact = true, icon = SIcons.verified,
-                    enabled = !busy)
+                    enabled = !busy && company != null)
                 AsyncButton("Отклонить", action = { model.reject(user) }, kind = ButtonKind.DANGER, compact = true, icon = SIcons.close,
                     enabled = !busy)
             }

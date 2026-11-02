@@ -31,6 +31,17 @@ interface SmenaApi {
     suspend fun updateProfile(update: ProfileUpdate): Me
     suspend fun deleteAccount()
 
+    // Налоговый статус и реквизиты
+    /** Проверить статус самозанятого снова; [inn] — исправленный ИНН, пока статус не подтверждён. */
+    suspend fun checkTaxStatus(inn: String? = null): Me
+    /** Реквизиты своей компании; 404 — ещё не заполнены. */
+    suspend fun company(): Company
+    /** Заполнить или обновить реквизиты (ИНН после заполнения не меняется). */
+    suspend fun updateCompany(requisites: CompanyRequisites): Me
+    /** Автозаполнение по ИНН из ЕГРЮЛ/ЕГРИП; 503 `lookup_unavailable` — справочник не подключён. */
+    suspend fun lookupCompany(inn: String): CompanyLookup
+    suspend fun lookupBank(bik: String): BankLookup
+
     // Способы входа аккаунта
     suspend fun linkTelegram(): LoginStart
     suspend fun linkOAuth(provider: String): OAuthStart

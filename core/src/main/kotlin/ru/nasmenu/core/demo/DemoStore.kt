@@ -1,9 +1,11 @@
 package ru.nasmenu.core.demo
 
 import ru.nasmenu.core.domain.MoscowTime
+import ru.nasmenu.core.domain.Validation
 import ru.nasmenu.core.model.BookingRecord
 import ru.nasmenu.core.model.BookingStatus
 import ru.nasmenu.core.model.City
+import ru.nasmenu.core.model.Company
 import ru.nasmenu.core.model.Dispute
 import ru.nasmenu.core.model.DisputeParty
 import ru.nasmenu.core.model.EmployerSummary
@@ -17,6 +19,8 @@ import ru.nasmenu.core.model.Profile
 import ru.nasmenu.core.model.Role
 import ru.nasmenu.core.model.Shift
 import ru.nasmenu.core.model.ShiftStatus
+import ru.nasmenu.core.model.TaxInfo
+import ru.nasmenu.core.model.TaxStatus
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlin.math.max
@@ -53,6 +57,36 @@ internal class DemoStore(val meta: Meta, val userId: Long) {
     private var nextId = 100
 
     companion object {
+        fun confirmedTax(now: Instant) = TaxInfo(
+            status = TaxStatus.CONFIRMED, form = "npd", formTitle = "Самозанятый (НПД)", checkedAt = now, canBook = true,
+            message = "Статус подтверждён: Самозанятый (НПД).",
+        )
+
+        fun notRegisteredTax(now: Instant) = TaxInfo(
+            status = TaxStatus.NOT_REGISTERED, checkedAt = now, canBook = false,
+            message = "По данным ФНС вы не самозанятый и не ИП. Брать смены могут только самозанятые или ИП. " +
+                "Оформите статус самозанятого в приложении «Мой налог» — это бесплатно и занимает 5–10 минут: " +
+                "нужен паспорт или вход через Госуслуги. Затем нажмите «Проверить снова».",
+        )
+
+        const val DEMO_BIK = "044525225"
+
+        /** Реквизиты демо-компании: проходят те же проверки, что на сервере. */
+        fun demoCompany(inn: String, name: String, signatory: String, individual: Boolean = inn.length == 12) = Company(
+            legalForm = if (individual) "ip" else "ooo",
+            legalFormTitle = if (individual) "Индивидуальный предприниматель" else "Юрлицо (ООО, АО)",
+            inn = inn, kpp = if (individual) "" else inn.take(4) + "01001",
+            ogrn = if (individual) "304500116000157" else "1027700132195",
+            fullName = if (individual) "Индивидуальный предприниматель $signatory" else name,
+            shortName = name, legalAddress = "295000, Республика Крым, г. Симферополь, ул. Киевская, д. 1",
+            source = "registry", registryStatus = "active", signatoryName = signatory,
+            signatoryPosition = if (individual) "Индивидуальный предприниматель" else "Генеральный директор",
+            signatoryBasis = if (individual) "egrip" else "charter",
+            signatoryBasisTitle = if (individual) "Запись в ЕГРИП (ИП подписывает сам)" else "Устав",
+            bik = DEMO_BIK, bankName = "ПАО Сбербанк", corrAccount = "30101810400000000225",
+            account = Validation.withAccountKey(DEMO_BIK, "40702810000000012345"), docEmail = "docs@example.ru",
+        )
+
         /** Новый демо-аккаунт: вход через Telegram. */
         fun freshMe(userId: Long, now: Instant) = Me(
             userId = userId, telegramId = 100_000 + userId, isAdmin = true, registered = false, profile = null,
@@ -142,20 +176,24 @@ internal class DemoStore(val meta: Meta, val userId: Long) {
                 verified = true, rating = owner.rating, ratingCount = owner.count,
             ), "7707083893")
         }
-        for ((id, name, city, region) in listOf(
-            listOf("60", "ИП Новиков", "Ялта", "Крым"), listOf("61", "ООО «Южный берег»", "Донецк", "ДНР"),
+        for ((id, name, city, region, inn) in listOf(
+            listOf("60", "ИП Новиков", "Ялта", "Крым", "500100732259"),
+            listOf("61", "ООО «Южный берег»", "Донецк", "ДНР", "7707083893"),
         )) {
             val pid = id.toLong()
             people[pid] = DemoPerson(pid, Profile(
                 role = Role.EMPLOYER, fullName = "Новиков Сергей", companyName = name, displayName = name,
-                phone = "+7978444%04d".format(pid), region = region, city = city, innMasked = "••••••7389",
-            ), "7707083893")
+                phone = "+7978444%04d".format(pid), region = region, city = city, innMasked = masked(inn),
+                company = demoCompany(inn, name, "Новиков Сергей Петрович").let {
+                    if (pid == 61L) it.copy(source = "manual", registryStatus = "") else it
+                },
+            ), inn)
         }
         for (w in workers) {
             people[w.id] = DemoPerson(w.id, Profile(
                 role = Role.WORKER, fullName = w.name, displayName = w.name, phone = "+7978333%04d".format(w.id),
                 region = "Крым", city = "Симферополь", innMasked = "••••••2259", strikes = w.strikes,
-                rating = w.rating, ratingCount = w.count, payoutBank = "Сбербанк",
+                rating = w.rating, ratingCount = w.count, payoutBank = "Сбербанк", tax = confirmedTax(now),
             ), "500100732259")
         }
         val today = startOfDay(now)
@@ -225,12 +263,13 @@ internal class DemoStore(val meta: Meta, val userId: Long) {
     }
 
     /** Регистрация исполнителя + его история: смена скоро (окно отметки открыто), завершённые смены, выплаты. */
-    fun applyWorker(fullName: String, birthDate: String, phone: String, city: String, inn: String, now: Instant) {
+    fun applyWorker(fullName: String, birthDate: String, phone: String, city: String, inn: String, now: Instant,
+                    tax: TaxInfo = confirmedTax(now)) {
         val region = meta.regionOfCity(city)?.name ?: ""
         me = me.copy(registered = true, profile = Profile(
             role = Role.WORKER, fullName = fullName, displayName = fullName, phone = phone, region = region, city = city,
             innMasked = masked(inn), birthDate = birthDate, verified = true, maxStrikes = meta.rules.maxStrikes,
-            rating = 4.9, ratingCount = 7,
+            rating = 4.9, ratingCount = 7, tax = tax,
         ))
         val place = meta.city(city) ?: return
         val today = startOfDay(now)
@@ -267,12 +306,13 @@ internal class DemoStore(val meta: Meta, val userId: Long) {
     }
 
     /** Регистрация работодателя (в демо компания сразу проверена) + смены с составом в разных статусах. */
-    fun applyEmployer(company: String, contact: String, phone: String, city: String, inn: String, now: Instant) {
+    fun applyEmployer(requisites: Company, contact: String, phone: String, city: String, now: Instant) {
         val region = meta.regionOfCity(city)?.name ?: ""
+        val company = requisites.shortName.ifEmpty { requisites.fullName }
         me = me.copy(registered = true, profile = Profile(
             role = Role.EMPLOYER, fullName = contact, companyName = company, displayName = company, phone = phone,
-            region = region, city = city, innMasked = masked(inn), verified = true, maxStrikes = meta.rules.maxStrikes,
-            rating = 4.8, ratingCount = 11,
+            region = region, city = city, innMasked = masked(requisites.inn), verified = true, maxStrikes = meta.rules.maxStrikes,
+            rating = 4.8, ratingCount = 11, company = requisites.copy(updatedAt = now),
         ))
         val place = meta.city(city) ?: return
         val today = startOfDay(now)

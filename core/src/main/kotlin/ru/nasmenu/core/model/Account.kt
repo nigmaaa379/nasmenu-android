@@ -112,10 +112,123 @@ data class Profile(
     val rating: Double? = null,
     val ratingCount: Int = 0,
     val payoutBank: String? = null,
+    /** Статус самозанятого или ИП (только у исполнителя). Старый сервер не присылает — запись не ограничена. */
+    val tax: TaxInfo? = null,
+    /** Реквизиты компании (только у работодателя; `null` — ещё не заполнены). */
+    val company: Company? = null,
 ) {
     val isWorker: Boolean get() = role == Role.WORKER
     val isEmployer: Boolean get() = role == Role.EMPLOYER
+    val canBook: Boolean get() = isWorker && (tax?.canBook ?: true)
 }
+
+@Serializable
+enum class TaxStatus {
+    @SerialName("pending") PENDING,
+    @SerialName("confirmed") CONFIRMED,
+    @SerialName("not_registered") NOT_REGISTERED,
+    @SerialName("error") ERROR,
+}
+
+/**
+ * Налоговый статус исполнителя: брать смены могут только самозанятые (НПД) или ИП.
+ * Сервер проверяет статус в ФНС сам; [message] — что это значит и что делать.
+ */
+@Serializable
+data class TaxInfo(
+    val status: TaxStatus = TaxStatus.PENDING,
+    /** `npd` — самозанятый, `ip` — индивидуальный предприниматель. */
+    val form: String? = null,
+    val formTitle: String? = null,
+    val ogrnip: String? = null,
+    @Serializable(InstantSerializer::class) val checkedAt: Instant? = null,
+    val canBook: Boolean = false,
+    val message: String = "",
+    val myTaxUrl: String = "https://npd.nalog.ru/app/",
+) {
+    /** Статус ещё не определён — сервер досчитает сам, экран может обновиться позже. */
+    val isChecking: Boolean get() = status == TaxStatus.PENDING || status == TaxStatus.ERROR
+}
+
+/** Реквизиты компании-заказчика — попадают в договоры и акты. */
+@Serializable
+data class Company(
+    val legalForm: String = "ooo",
+    val legalFormTitle: String = "",
+    val inn: String,
+    val kpp: String = "",
+    val ogrn: String = "",
+    val fullName: String,
+    val shortName: String = "",
+    val legalAddress: String = "",
+    /** `registry` — сверено с ЕГРЮЛ/ЕГРИП, `manual` — введено вручную (сверит администратор). */
+    val source: String = "manual",
+    val registryStatus: String = "",
+    val signatoryName: String = "",
+    val signatoryPosition: String = "",
+    val signatoryBasis: String = "charter",
+    val signatoryBasisTitle: String = "",
+    val signatoryDoc: String = "",
+    val bik: String = "",
+    val bankName: String = "",
+    val account: String = "",
+    val corrAccount: String = "",
+    val docEmail: String = "",
+    @Serializable(InstantSerializer::class) val checkedAt: Instant? = null,
+    @Serializable(InstantSerializer::class) val updatedAt: Instant? = null,
+) {
+    val isIndividual: Boolean get() = legalForm == "ip"
+    val fromRegistry: Boolean get() = source == "registry"
+
+    fun requisites(): CompanyRequisites = CompanyRequisites(
+        legalForm = legalForm, inn = inn, kpp = kpp, ogrn = ogrn, fullName = fullName, shortName = shortName,
+        legalAddress = legalAddress, signatoryName = signatoryName, signatoryPosition = signatoryPosition,
+        signatoryBasis = signatoryBasis, signatoryDoc = signatoryDoc, bik = bik, bankName = bankName,
+        account = account, corrAccount = corrAccount, docEmail = docEmail,
+    )
+}
+
+/** Реквизиты в запросе регистрации и `PUT /api/v1/me/company`. Ошибки сервера — по полям `company.<поле>`. */
+@Serializable
+data class CompanyRequisites(
+    val legalForm: String,
+    val inn: String,
+    val kpp: String = "",
+    val ogrn: String,
+    val fullName: String,
+    val shortName: String = "",
+    val legalAddress: String = "",
+    val signatoryName: String,
+    val signatoryPosition: String,
+    val signatoryBasis: String,
+    val signatoryDoc: String = "",
+    val bik: String,
+    val bankName: String,
+    val account: String,
+    val corrAccount: String,
+    val docEmail: String,
+)
+
+/** Сведения ЕГРЮЛ/ЕГРИП по ИНН (`GET /api/v1/lookup/company`) — для автозаполнения формы. */
+@Serializable
+data class CompanyLookup(
+    val legalForm: String,
+    val inn: String,
+    val kpp: String = "",
+    val ogrn: String = "",
+    val fullName: String,
+    val shortName: String = "",
+    val legalAddress: String = "",
+    val status: String = "active",
+    val statusTitle: String = "",
+    val active: Boolean = true,
+    val managerName: String = "",
+    val managerPost: String = "",
+)
+
+/** Банк по БИК (`GET /api/v1/lookup/bank`). */
+@Serializable
+data class BankLookup(val bik: String, val name: String, val corrAccount: String = "")
 
 /** Вход через Telegram-бота: ссылка для бота и секрет опроса (секрет не покидает приложение). */
 @Serializable
@@ -164,16 +277,20 @@ data class WorkerRegistration(
     val inn: String,
 )
 
+/** Регистрация компании: телефон и город профиля, контактное лицо (по умолчанию — подписант) и реквизиты. */
 @Serializable
 data class EmployerRegistration(
     val role: Role = Role.EMPLOYER,
     val consent: Boolean,
-    val companyName: String,
-    val contactName: String,
+    val contactName: String = "",
     val phone: String,
     val city: String,
-    val inn: String,
+    val company: CompanyRequisites,
 )
+
+/** Повторная проверка статуса самозанятого; [inn] — исправленный ИНН (пока статус не подтверждён). */
+@Serializable
+data class TaxCheckRequest(val inn: String? = null)
 
 /** Частичное обновление профиля: `null` — поле не меняется. */
 @Serializable
