@@ -18,6 +18,9 @@ data class AdminUser(
     val strikes: Int = 0,
     val rating: Double? = null,
     val ratingCount: Int = 0,
+    val tax: TaxInfo? = null,
+    /** Реквизиты компании для проверки; `null` — не заполнены (подтвердить нельзя). */
+    val company: Company? = null,
 )
 
 @Serializable
