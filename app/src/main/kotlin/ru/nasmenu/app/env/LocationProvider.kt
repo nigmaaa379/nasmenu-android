@@ -52,13 +52,17 @@ class LocationProvider(
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
-    /** Текущая точка (широта, долгота). Бросает [LocationException]. */
-    suspend fun current(): Pair<Double, Double> {
+    /**
+     * Текущая точка (широта, долгота). Бросает [LocationException].
+     * [verified] — для отметки прихода: подменённые и слишком неточные точки отклоняются.
+     * Для адреса смены (работодатель ставит точку сам) достаточно `false`.
+     */
+    suspend fun current(verified: Boolean = true): Pair<Double, Double> {
         if (!granted() && !requestPermission()) throw LocationException(DENIED)
         val location = withTimeoutOrNull(15_000) { fix() } ?: throw LocationException(FAILED)
         // Окончательная проверка — на сервере (расстояние до объекта); здесь отсекаем очевидную подмену.
-        if (isMock(location)) throw LocationException(MOCKED)
-        if (!location.hasAccuracy() || location.accuracy > MAX_ACCURACY_M) throw LocationException(INACCURATE)
+        if (verified && isMock(location)) throw LocationException(MOCKED)
+        if (verified && (!location.hasAccuracy() || location.accuracy > MAX_ACCURACY_M)) throw LocationException(INACCURATE)
         return location.latitude to location.longitude
     }
 

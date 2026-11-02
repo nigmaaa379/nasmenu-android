@@ -132,7 +132,7 @@ fun ShiftFormScreen(state: MainTabsState) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         AsyncButton("Я здесь", action = {
                             try {
-                                val (lat, lon) = location.current()
+                                val (lat, lon) = location.current(verified = false)
                                 model.lat = lat
                                 model.lon = lon
                                 locationIssue = null
