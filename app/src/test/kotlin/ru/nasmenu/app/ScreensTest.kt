@@ -4,6 +4,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performScrollTo
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -248,6 +253,79 @@ class ScreensTest {
         compose.waitForIdle()
         compose.onAllNodesWithText("Подписать", ignoreCase = true).onFirst().assertExists()
         snap("25_document_sheet")
+    }
+
+    /** Поддержка: карточка в профиле, список с ответом, переписка, новое обращение; токен пушей уходит на сервер. */
+    @Test
+    fun support() {
+        var demoApi: DemoApi? = null
+        val demo = { role: Role? -> DemoApi(clock = { now }, registeredAs = role, signedIn = true).also { demoApi = it } }
+        val app = AppModel(DemoApi(clock = { now }, signedIn = true), now = { now }, makeDemoApi = demo, push = { "fcm-test-token" })
+        runBlocking { app.enterDemo(Role.WORKER) }
+        show(app)
+        compose.waitUntil(5_000) { demoApi?.devices?.contains("fcm-test-token") == true }
+        assertEquals("fcm-test-token", app.pushToken)
+        tab("Профиль")
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Открыть обращения", ignoreCase = true))
+        snap("26_profile_support")
+        compose.onNodeWithText("Открыть обращения", ignoreCase = true).performClick()
+        compose.waitForIdle()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Новый ответ", ignoreCase = true).fetchSemanticsNodes().isNotEmpty() }
+        snap("27_support_list")
+        compose.onAllNodes(hasClickAction() and hasText("Когда придут деньги", substring = true)).onFirst().performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Выплата ушла", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        snap("28_support_ticket")
+        compose.waitUntil(5_000) { app.me?.supportUnread == 0 }
+        compose.onNode(hasScrollAction()).performScrollToNode(hasSetTextAction())
+        compose.onNode(hasSetTextAction()).performTextInput("Спасибо, пришли!")
+        compose.onNodeWithText("Отправить", ignoreCase = true).performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Спасибо, пришли!").fetchSemanticsNodes().isNotEmpty() }
+        runBlocking { app.signOut() }
+        assertTrue(demoApi?.devices?.isEmpty() == true)
+    }
+
+    @Test
+    fun supportNewTicket() {
+        val app = app()
+        runBlocking { app.enterDemo(Role.EMPLOYER) }
+        show(app)
+        tab("Профиль")
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Открыть обращения", ignoreCase = true))
+        compose.onNodeWithText("Открыть обращения", ignoreCase = true).performClick()
+        compose.waitForIdle()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Новое обращение", ignoreCase = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Новое обращение", ignoreCase = true).performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        compose.onNodeWithText("Документы").performClick()
+        compose.onAllNodes(hasSetTextAction())[1].performTextInput("Не открывается счёт в PDF")
+        snap("29_support_new")
+        compose.onNodeWithText("Отправить", ignoreCase = true).performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Обращение № 3").fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodesWithText("Не открывается счёт в PDF").onFirst().assertExists()
+    }
+
+    @Test
+    fun adminSupport() {
+        val app = app()
+        runBlocking { app.enterDemo(Role.WORKER) }
+        show(app)
+        tab("Админ")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Обращения", ignoreCase = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Обращения", ignoreCase = true))
+        compose.onAllNodes(hasClickAction() and hasText("Обращения", ignoreCase = true)).onFirst().performClick()
+        compose.waitForIdle()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Все", ignoreCase = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Все", ignoreCase = true).performClick()
+        compose.waitForIdle()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Как сменить номер", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        snap("30_admin_support")
     }
 
     @Test
