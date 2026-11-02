@@ -24,6 +24,10 @@ data class Me(
     val identities: List<Identity> = emptyList(),
     /** Данные от способов входа для анкеты (только до регистрации). */
     val prefill: Prefill? = null,
+    /** Оферта сервиса: `null` — старый сервер или анкета не заполнена. */
+    val offer: OfferStatus? = null,
+    /** Сколько актов ждут подписи пользователя. */
+    val documentsAwaiting: Int = 0,
 ) {
     fun hasIdentity(provider: String): Boolean = identities.any { it.provider == provider }
 }

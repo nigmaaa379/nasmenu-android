@@ -75,6 +75,34 @@ object SafeLinks {
         return path.startsWith(CARD_FORM_PATH) && nonce.matches(cardNonce)
     }
 
+    /** Путь PDF документа и страницы оферты на сервере API. */
+    private val documentPdfPath = Regex("^/api/v1/documents/[0-9]{1,12}/pdf$")
+    const val OFFER_PATH = "/api/v1/legal/offer"
+    private val linkQuery = Regex("^exp=[0-9]{1,12}&sig=[0-9a-f]{16,128}$")
+
+    /**
+     * Ссылка на PDF документа или текст оферты: тот же хост и порт, что у API ([apiBase]).
+     * Путь без хоста (`/api/v1/...`) достраивается от [apiBase]. Возвращает адрес для браузера или `null`.
+     */
+    fun documentUrl(raw: String?, apiBase: String, allowHttp: Boolean = false): String? {
+        val text = raw?.trim() ?: return null
+        val api = parse(apiBase) ?: return null
+        val absolute = if (text.startsWith("/") && !text.startsWith("//")) apiBase.trimEnd('/') + text else text
+        val uri = parse(absolute) ?: return null
+        val scheme = uri.scheme.lowercase()
+        if (uri.rawUserInfo != null || uri.rawFragment != null) return null
+        if (scheme != "https" && !(allowHttp && scheme == "http" && api.scheme.lowercase() == "http")) return null
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: return null
+        if (host != api.host?.lowercase()?.trimEnd('.') || uri.port != api.port) return null
+        val path = uri.rawPath ?: return null
+        val ok = when {
+            path == OFFER_PATH -> uri.rawQuery == null
+            documentPdfPath.matches(path) -> uri.rawQuery?.matches(linkQuery) == true
+            else -> false
+        }
+        return if (ok) absolute else null
+    }
+
     private fun parse(raw: String?): URI? {
         val text = raw?.trim()?.takeIf { it.isNotEmpty() && it.none(Char::isWhitespace) } ?: return null
         return try {
