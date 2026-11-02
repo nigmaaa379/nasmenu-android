@@ -7,6 +7,7 @@ import ru.nasmenu.core.domain.Checked
 import ru.nasmenu.core.domain.Format
 import ru.nasmenu.core.domain.Geo
 import ru.nasmenu.core.domain.MoscowTime
+import ru.nasmenu.core.domain.Requisites
 import ru.nasmenu.core.domain.Validation
 import ru.nasmenu.core.domain.issues
 import ru.nasmenu.core.domain.trimmed
@@ -16,12 +17,16 @@ import ru.nasmenu.core.model.AdminPayout
 import ru.nasmenu.core.model.AdminPayoutWorker
 import ru.nasmenu.core.model.AdminStats
 import ru.nasmenu.core.model.AdminUser
+import ru.nasmenu.core.model.BankLookup
 import ru.nasmenu.core.model.Booking
 import ru.nasmenu.core.model.BookingCancellation
 import ru.nasmenu.core.model.BookingEscrow
 import ru.nasmenu.core.model.BookingRecord
 import ru.nasmenu.core.model.BookingStatus
 import ru.nasmenu.core.model.CheckInProof
+import ru.nasmenu.core.model.Company
+import ru.nasmenu.core.model.CompanyLookup
+import ru.nasmenu.core.model.CompanyRequisites
 import ru.nasmenu.core.model.Dispute
 import ru.nasmenu.core.model.DisputeBooking
 import ru.nasmenu.core.model.DisputeOpened
@@ -63,6 +68,8 @@ import ru.nasmenu.core.model.ShiftCancellation
 import ru.nasmenu.core.model.ShiftDetail
 import ru.nasmenu.core.model.ShiftDraft
 import ru.nasmenu.core.model.ShiftStatus
+import ru.nasmenu.core.model.TaxInfo
+import ru.nasmenu.core.model.TaxStatus
 import ru.nasmenu.core.model.WorkerRegistration
 import ru.nasmenu.core.net.ApiError
 import ru.nasmenu.core.net.BookingScope
@@ -102,10 +109,16 @@ class DemoApi(
         store.seedMarketplace(start)
         when (registeredAs) {
             Role.WORKER -> store.applyWorker("Анна Смирнова", "2000-04-12", "+79781234567", "Симферополь", "500100732259", start)
-            Role.EMPLOYER -> store.applyEmployer("ООО «Южный склад»", "Олег Савченко", "+79787654321", "Симферополь", "7707083893", start)
+            Role.EMPLOYER -> store.applyEmployer(
+                DemoStore.demoCompany("7707083893", "ООО «Южный склад»", "Олег Савченко"),
+                "Олег Савченко", "+79787654321", "Симферополь", start,
+            )
             null -> Unit
         }
     }
+
+    /** Что «ответит ФНС» при регистрации исполнителя: `false` — не самозанятый (для демо и тестов). */
+    var npdRegistered: Boolean = true
 
     private var me: Me
         get() = store.me
@@ -203,22 +216,117 @@ class DemoApi(
         val inn = Validation.inn(registration.inn, personOnly = true).collect(issues)
         if (meta.city(registration.city) == null) issues["city"] = "Выберите город из списка."
         throwIfInvalid(issues)
-        store.applyWorker(name!!, registration.birthDate, phone!!, registration.city, inn!!, clock())
+        store.applyWorker(name!!, registration.birthDate, phone!!, registration.city, inn!!, clock(), taxFor(clock()))
         me
     }
+
+    private fun taxFor(now: Instant): TaxInfo = if (npdRegistered) DemoStore.confirmedTax(now) else DemoStore.notRegisteredTax(now)
 
     override suspend fun registerEmployer(registration: EmployerRegistration): Me = op {
         requireSession()
         val issues = linkedMapOf<String, String>()
         if (!registration.consent) issues["consent"] = "Нужно согласие на обработку данных."
-        val company = Validation.name(registration.companyName, field = "company_name", label = "Название компании").collect(issues)
-        val contact = Validation.name(registration.contactName, field = "contact_name", label = "Контактное лицо").collect(issues)
+        val (requisites, companyIssues) = Requisites.check(registration.company, meta.company)
+        issues.putAll(companyIssues)
+        val contact = if (registration.contactName.isBlank()) requisites?.signatoryName
+        else Validation.name(registration.contactName, field = "contact_name", label = "Контактное лицо").collect(issues)
         val phone = Validation.phone(registration.phone).collect(issues)
-        val inn = Validation.inn(registration.inn, personOnly = false).collect(issues)
         if (meta.city(registration.city) == null) issues["city"] = "Выберите город из списка."
         throwIfInvalid(issues)
-        store.applyEmployer(company!!, contact!!, phone!!, registration.city, inn!!, clock())
+        store.applyEmployer(companyOf(requisites!!), contact!!, phone!!, registration.city, clock())
         me
+    }
+
+    /** В демо реквизиты «сверены с ЕГРЮЛ», если ИНН есть в справочнике. */
+    private fun companyOf(requisites: CompanyRequisites, checked: Instant = clock()): Company {
+        val form = meta.company.legalForms.firstOrNull { it.code == requisites.legalForm }?.title ?: ""
+        val basis = meta.company.signatoryBases.firstOrNull { it.code == requisites.signatoryBasis }?.title ?: ""
+        val found = registryLookup(requisites.inn)
+        return Company(
+            legalForm = requisites.legalForm, legalFormTitle = form, inn = requisites.inn, kpp = requisites.kpp,
+            ogrn = requisites.ogrn, fullName = requisites.fullName, shortName = requisites.shortName,
+            legalAddress = requisites.legalAddress, source = if (found != null) "registry" else "manual",
+            registryStatus = found?.status ?: "", signatoryName = requisites.signatoryName,
+            signatoryPosition = requisites.signatoryPosition, signatoryBasis = requisites.signatoryBasis,
+            signatoryBasisTitle = basis, signatoryDoc = requisites.signatoryDoc, bik = requisites.bik,
+            bankName = requisites.bankName, account = requisites.account, corrAccount = requisites.corrAccount,
+            docEmail = requisites.docEmail, checkedAt = if (found != null) checked else null, updatedAt = checked,
+        )
+    }
+
+    override suspend fun checkTaxStatus(inn: String?): Me = op {
+        var profile = requireProfile()
+        if (!profile.isWorker) throw error(403, "forbidden", "Проверка статуса — только для исполнителей.")
+        if (inn != null) {
+            if (profile.tax?.status == TaxStatus.CONFIRMED) {
+                throw error(409, "inn_locked", "Статус уже подтверждён — ИНН изменить нельзя.")
+            }
+            val issues = linkedMapOf<String, String>()
+            val clean = Validation.inn(inn, personOnly = true).collect(issues)
+            throwIfInvalid(issues)
+            profile = profile.copy(innMasked = "••••••" + clean!!.takeLast(4))
+        }
+        me = me.copy(profile = profile.copy(tax = taxFor(clock())))
+        me
+    }
+
+    override suspend fun company(): Company = op {
+        val profile = requireProfile()
+        if (!profile.isEmployer) throw error(403, "forbidden", "Реквизиты есть только у компаний.")
+        profile.company ?: throw error(404, "not_found", "Реквизиты ещё не заполнены.")
+    }
+
+    override suspend fun updateCompany(requisites: CompanyRequisites): Me = op {
+        val profile = requireProfile()
+        if (!profile.isEmployer) throw error(403, "forbidden", "Реквизиты есть только у компаний.")
+        val (clean, found) = Requisites.check(requisites, meta.company)
+        val issues = found.toMutableMap()
+        val saved = profile.company
+        if (saved != null && clean != null && clean.inn != saved.inn) {
+            issues["company.inn"] = "ИНН компании изменить нельзя — напишите в поддержку."
+        }
+        throwIfInvalid(issues)
+        val company = companyOf(clean!!)
+        me = me.copy(profile = profile.copy(company = company, companyName = company.shortName.ifEmpty { company.fullName }))
+        me
+    }
+
+    override suspend fun lookupCompany(inn: String): CompanyLookup = op {
+        requireSession()
+        val digits = inn.filter { it.isDigit() }
+        val issues = linkedMapOf<String, String>()
+        Validation.companyInn(digits, individual = digits.length == 12).collect(issues)
+        if (issues.isNotEmpty()) throw error(422, "validation_failed", "Проверьте ИНН.", listOf(FieldError("inn", issues.values.first())))
+        registryLookup(digits) ?: throw error(404, "not_found", "Организация с таким ИНН не найдена — заполните реквизиты вручную.")
+    }
+
+    override suspend fun lookupBank(bik: String): BankLookup = op {
+        requireSession()
+        val issues = linkedMapOf<String, String>()
+        val clean = Validation.bik(bik).collect(issues)
+        if (clean == null) throw error(422, "validation_failed", "Проверьте БИК.", listOf(FieldError("bik", issues.values.first())))
+        if (clean == DemoStore.DEMO_BIK) BankLookup(clean, "ПАО Сбербанк", "30101810400000000225")
+        else BankLookup(clean, "ТЕСТОВЫЙ БАНК", Validation.withAccountKey(clean, "30101810" + "0" + "00000000" + clean.takeLast(3), corr = true))
+    }
+
+    /** Демо-ЕГРЮЛ: любой корректный ИНН «находится»; 7728168971 — ликвидированная компания. */
+    private fun registryLookup(inn: String): CompanyLookup? {
+        if (!Validation.isValidInn(inn)) return null
+        if (inn.length == 12) {
+            return CompanyLookup(
+                legalForm = "ip", inn = inn, ogrn = "304500116000157", fullName = "Индивидуальный предприниматель Иванов Иван Иванович",
+                shortName = "ИП Иванов И. И.", legalAddress = "", status = "active", statusTitle = "Действует",
+                managerName = "Иванов Иван Иванович", managerPost = "Индивидуальный предприниматель",
+            )
+        }
+        val liquidated = inn == "7728168971"
+        return CompanyLookup(
+            legalForm = "ooo", inn = inn, kpp = inn.take(4) + "01001", ogrn = "1027700132195",
+            fullName = "Общество с ограниченной ответственностью «Демо ${inn.takeLast(3)}»", shortName = "ООО «Демо ${inn.takeLast(3)}»",
+            legalAddress = "295000, Республика Крым, г. Симферополь, ул. Киевская, д. 1",
+            status = if (liquidated) "liquidated" else "active", statusTitle = if (liquidated) "Ликвидирована" else "Действует",
+            active = !liquidated, managerName = "Петров Пётр Петрович", managerPost = "Генеральный директор",
+        )
     }
 
     override suspend fun updateProfile(update: ProfileUpdate): Me = op {
@@ -390,6 +498,7 @@ class DemoApi(
         val profile = requireProfile()
         if (!profile.isWorker) throw error(403, "forbidden", "Записываться на смены могут только исполнители.")
         if (profile.blocked) throw error(403, "forbidden", "Аккаунт заблокирован за отмены или невыходы. Напишите в поддержку.")
+        if (!profile.canBook) throw error(403, "tax_status_required", profile.tax?.message ?: "Брать смены могут только самозанятые или ИП.")
         val shift = store.withCounts(requireShift(shiftId).shift)
         val now = clock()
         if (shift.status != ShiftStatus.OPEN) throw error(409, "conflict", "Смена отменена работодателем.")
@@ -668,7 +777,9 @@ class DemoApi(
 
     override suspend fun verifyEmployer(id: Long): AdminUser = op {
         requireAdmin()
-        val person = requirePendingEmployer(id).let { it.copy(profile = it.profile.copy(verified = true)) }
+        val pending = requirePendingEmployer(id)
+        if (pending.profile.company == null) throw error(409, "conflict", "Компания ещё не заполнила реквизиты — подтвердить нельзя.")
+        val person = pending.copy(profile = pending.profile.copy(verified = true))
         save(person)
         adminUser(person)
     }
@@ -916,6 +1027,7 @@ class DemoApi(
         companyName = person.profile.companyName, phone = person.profile.phone, region = person.profile.region,
         city = person.profile.city, inn = person.inn, verified = person.profile.verified, blocked = person.profile.blocked,
         strikes = person.profile.strikes, rating = person.profile.rating, ratingCount = person.profile.ratingCount,
+        tax = person.profile.tax, company = person.profile.company,
     )
 
     private fun adminPayout(entry: DemoPayout): AdminPayout {
