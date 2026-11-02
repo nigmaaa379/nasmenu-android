@@ -58,6 +58,7 @@ import ru.nasmenu.app.ui.design.semanticsHeading
 import ru.nasmenu.app.ui.theme.TextRole
 import ru.nasmenu.app.ui.theme.Theme
 import ru.nasmenu.core.domain.Format
+import ru.nasmenu.core.domain.SafeLinks
 import ru.nasmenu.core.model.LoginStart
 import java.time.Instant
 
@@ -73,10 +74,10 @@ fun LoginScreen(app: AppModel, env: AppEnvironment) {
     var showDemo by remember { mutableStateOf(false) }
     DisposableEffect(model) { onDispose { model.cancel() } }
 
-    /** Открыть бота в приложении Telegram, а если его нет — в браузере. */
+    /** Открыть бота в приложении Telegram, а если его нет — в браузере. Открываются только ссылки Telegram. */
     fun open(start: LoginStart) {
-        val opened = Dial.open(context, Intent(Intent.ACTION_VIEW, Uri.parse(start.appLink)))
-        if (!opened) Dial.open(context, Intent(Intent.ACTION_VIEW, Uri.parse(start.deepLink)))
+        val links = listOf(start.appLink, start.deepLink).filter(SafeLinks::isTelegramLink)
+        links.firstOrNull { Dial.open(context, Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
     }
 
     Column(
