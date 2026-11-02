@@ -90,6 +90,7 @@ fun AdminScreen(state: MainTabsState) {
         when {
             stats != null -> {
                 item { StatsReceipt(stats) }
+                model.supportOpen?.let { open -> item(key = "support") { SupportAdminCard(open) { state.push(Route.Support(admin = true)) } } }
                 disputes(model) { resolveTarget = it }
                 employers(model)
                 payouts(model) { paidTarget = it }
@@ -157,6 +158,22 @@ private fun androidx.compose.foundation.lazy.LazyListScope.disputes(model: Admin
             SmenaButton("Решить спор", onClick = { resolve(item) }, kind = ButtonKind.INK, compact = true, icon = SIcons.verified,
                 enabled = !model.isBusy("dispute-${item.id}"))
         }
+    }
+}
+
+/** Поддержка: сколько обращений ждут ответа, переход к ним. Отвечать можно и реплаем в Telegram. */
+@Composable
+private fun SupportAdminCard(open: Int, onOpen: () -> Unit) {
+    PaperCard {
+        CardSectionTitle("Поддержка")
+        LeaderRow("Ждут ответа", icon = SIcons.support) {
+            if (open > 0) MarkedText(Format.count(open, "обращение", "обращения", "обращений"), TextRole.BODY_BOLD)
+            else SText("нет", TextRole.BODY_BOLD, color = Theme.colors.ink)
+        }
+        SText("Ответ уйдёт пользователю пушем и в Telegram. В боте можно ответить реплаем на «🆘 Обращение №…».",
+            TextRole.CAPTION, color = Theme.colors.inkSoft)
+        SmenaButton("Обращения", onClick = onOpen, kind = if (open > 0) ButtonKind.PINK else ButtonKind.OUTLINE, icon = SIcons.support,
+            modifier = Modifier.fillMaxWidth())
     }
 }
 
