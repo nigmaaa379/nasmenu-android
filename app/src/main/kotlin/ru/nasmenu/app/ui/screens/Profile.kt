@@ -65,7 +65,7 @@ import ru.nasmenu.core.model.TaxStatus
 
 /** Профиль: анкета чеком, настройки уведомлений и города, выход и удаление аккаунта. */
 @Composable
-fun ProfileScreen(app: AppModel, env: AppEnvironment) {
+fun ProfileScreen(app: AppModel, env: AppEnvironment, onDocuments: () -> Unit = {}, onOffer: () -> Unit = {}) {
     val profile = app.profile ?: return
     var showDelete by remember { mutableStateOf(false) }
     var showServer by remember { mutableStateOf(false) }
@@ -78,6 +78,7 @@ fun ProfileScreen(app: AppModel, env: AppEnvironment) {
         val tax = profile.tax
         if (profile.isWorker && tax != null) item { TaxCard(app, tax) }
         if (profile.isEmployer) item { CompanyCard(app, profile.company) }
+        item { DocumentsCard(app, onDocuments, onOffer) }
         item { SignInMethods(app) }
         item { Settings(app, profile) }
         item {
@@ -305,6 +306,34 @@ private fun SignInMethods(app: AppModel) {
     if (linkTelegram) TelegramLinkSheet(app) { linkTelegram = false }
 }
 
+/** Оферта, договоры и акты: статус оферты, сколько актов ждут подписи, переход к списку. */
+@Composable
+private fun DocumentsCard(app: AppModel, onDocuments: () -> Unit, onOffer: () -> Unit) {
+    val me = app.me ?: return
+    val offer = me.offer
+    PaperCard {
+        CardSectionTitle("Документы")
+        when {
+            offer == null -> Unit
+            offer.needsAcceptance -> {
+                InfoNote(ru.nasmenu.core.domain.DocumentText.OFFER_WHY, icon = SIcons.document, tone = StatusTone.ACCENT)
+                SmenaButton("Принять оферту", onClick = onOffer, kind = ButtonKind.PINK, icon = SIcons.verified,
+                    modifier = Modifier.fillMaxWidth())
+            }
+            offer.accepted -> LeaderRow("Оферта", icon = SIcons.verified) {
+                MarkedText(offer.acceptedAt?.let { "Принята ${Format.dayMonth(it)}" } ?: "Принята", TextRole.BODY_BOLD)
+            }
+        }
+        if (me.documentsAwaiting > 0) {
+            LeaderRow("Ждут подписи", Format.count(me.documentsAwaiting, "акт", "акта", "актов"), icon = SIcons.hourglass)
+        }
+        SText("Договоры и акты по сменам${if (app.profile?.isEmployer == true) ", счета на пополнение" else ""} — в PDF.",
+            TextRole.CAPTION, color = Theme.colors.inkSoft)
+        SmenaButton("Все документы", onClick = onDocuments, kind = ButtonKind.OUTLINE, icon = SIcons.document,
+            modifier = Modifier.fillMaxWidth())
+    }
+}
+
 /** Документы на сайте сервера: те же ссылки указаны в карточках App Store, Google Play и RuStore. */
 @Composable
 private fun LegalLinks(env: AppEnvironment) {
@@ -314,7 +343,7 @@ private fun LegalLinks(env: AppEnvironment) {
         runCatching { uri.openUri("$base/legal/$path") }
     }
     PaperCard {
-        CardSectionTitle("Документы")
+        CardSectionTitle("Правовая информация")
         SmenaButton("Политика конфиденциальности", onClick = { open("privacy") }, kind = ButtonKind.OUTLINE, compact = true,
             icon = SIcons.document)
         SmenaButton("Пользовательское соглашение", onClick = { open("terms") }, kind = ButtonKind.OUTLINE, compact = true,

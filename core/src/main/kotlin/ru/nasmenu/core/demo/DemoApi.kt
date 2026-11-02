@@ -12,6 +12,11 @@ import ru.nasmenu.core.domain.issues
 import ru.nasmenu.core.domain.trimmed
 import ru.nasmenu.core.model.AdminDispute
 import ru.nasmenu.core.model.CardLink
+import ru.nasmenu.core.model.Document
+import ru.nasmenu.core.model.DocumentKind
+import ru.nasmenu.core.model.DocumentLink
+import ru.nasmenu.core.model.DocumentList
+import ru.nasmenu.core.model.OfferAcceptance
 import ru.nasmenu.core.model.FundingSource
 import ru.nasmenu.core.model.MethodPurpose
 import ru.nasmenu.core.model.PaymentMethod
@@ -97,6 +102,8 @@ class DemoApi(
     registeredAs: Role? = null,
     signedIn: Boolean = false,
     private val latencyMs: Long = 0,
+    /** Оферта уже принята (демо с готовым профилем); `false` — приложение попросит принять её. */
+    offerAccepted: Boolean = true,
 ) : SmenaApi {
     companion object {
         const val USER_ID: Long = 1
@@ -111,6 +118,9 @@ class DemoApi(
 
     /** Кошелёк демо-пользователя: карты, номера СБП, счета на пополнение, баланс компании. */
     private val purse = DemoWallet(meta, { store.makeId() }, clock)
+
+    /** Оферта, договоры, акты и счета — из записей и пополнений. */
+    private val papers = DemoDocuments(store, purse, clock, offerAccepted)
 
     init {
         val start = clock()
@@ -138,6 +148,9 @@ class DemoApi(
     private val people get() = store.people
     private val disputes get() = store.disputes
     private val escrow get() = meta.escrow
+
+    /** Профиль с офертой и счётчиком актов на подпись — как `GET /me` сервера. */
+    private fun meView(): Me = if (me.registered) me.copy(offer = papers.offerStatus(), documentsAwaiting = papers.awaiting()) else me
 
     private suspend fun <T> op(block: () -> T): T {
         if (latencyMs > 0) delay(latencyMs)
@@ -213,7 +226,7 @@ class DemoApi(
 
     override suspend fun me(): Me = op {
         requireSession()
-        me
+        meView()
     }
 
     override suspend fun registerWorker(registration: WorkerRegistration): Me = op {
@@ -226,7 +239,7 @@ class DemoApi(
         if (meta.city(registration.city) == null) issues["city"] = "Выберите город из списка."
         throwIfInvalid(issues)
         store.applyWorker(name!!, registration.birthDate, phone!!, registration.city, inn!!, clock(), taxFor(clock()))
-        me
+        meView()
     }
 
     private fun taxFor(now: Instant): TaxInfo = if (npdRegistered) DemoStore.confirmedTax(now) else DemoStore.notRegisteredTax(now)
@@ -243,7 +256,7 @@ class DemoApi(
         if (meta.city(registration.city) == null) issues["city"] = "Выберите город из списка."
         throwIfInvalid(issues)
         store.applyEmployer(companyOf(requisites!!), contact!!, phone!!, registration.city, clock())
-        me
+        meView()
     }
 
     /** В демо реквизиты «сверены с ЕГРЮЛ», если ИНН есть в справочнике. */
@@ -276,7 +289,7 @@ class DemoApi(
             profile = profile.copy(innMasked = "••••••" + clean!!.takeLast(4))
         }
         me = me.copy(profile = profile.copy(tax = taxFor(clock())))
-        me
+        meView()
     }
 
     override suspend fun company(): Company = op {
@@ -297,7 +310,7 @@ class DemoApi(
         throwIfInvalid(issues)
         val company = companyOf(clean!!)
         me = me.copy(profile = profile.copy(company = company, companyName = company.shortName.ifEmpty { company.fullName }))
-        me
+        meView()
     }
 
     override suspend fun lookupCompany(inn: String): CompanyLookup = op {
@@ -356,7 +369,7 @@ class DemoApi(
         if (!profile.payoutBank.isNullOrEmpty()) {
             payouts.values.filter { it.workerId == USER_ID }.forEach { executePayout(it.payout.id) }
         }
-        me
+        meView()
     }
 
     override suspend fun linkTelegram(): LoginStart = op { throw unavailableInDemo() }
@@ -433,6 +446,7 @@ class DemoApi(
     override suspend fun createShift(draft: ShiftDraft): Shift = op {
         val profile = requireProfile()
         if (!profile.isEmployer) throw error(403, "forbidden", "Создавать смены могут только работодатели.")
+        papers.requireOffer()
         val clean = draft.trimmed()
         val issues = clean.issues(meta, clock())
         issues.values.sorted().firstOrNull()?.let { throw error(422, "rule_violation", it) }
@@ -508,6 +522,7 @@ class DemoApi(
         if (!profile.isWorker) throw error(403, "forbidden", "Записываться на смены могут только исполнители.")
         if (profile.blocked) throw error(403, "forbidden", "Аккаунт заблокирован за отмены или невыходы. Напишите в поддержку.")
         if (!profile.canBook) throw error(403, "tax_status_required", profile.tax?.message ?: "Брать смены могут только самозанятые или ИП.")
+        papers.requireOffer()
         val shift = store.withCounts(requireShift(shiftId).shift)
         val now = clock()
         if (shift.status != ShiftStatus.OPEN) throw error(409, "conflict", "Смена отменена работодателем.")
@@ -769,6 +784,7 @@ class DemoApi(
     override suspend fun createTopup(amount: Int): Topup = op {
         val profile = requireProfile()
         if (!profile.isEmployer) throw error(403, "forbidden", "Пополнение доступно только компаниям.")
+        papers.requireOffer()
         purse.createTopup(amount, profile.company)
     }
 
@@ -786,6 +802,40 @@ class DemoApi(
     private fun retryPayouts() {
         payouts.keys.toList().forEach(::executePayout)
     }
+
+    // endregion
+    // region Документы
+
+    override suspend fun documents(kind: DocumentKind?, offset: Int, limit: Int): DocumentList = op {
+        requireProfile()
+        val all = papers.all().filter { kind == null || it.kind == kind }
+        DocumentList(all.drop(offset).take(limit), all.size > offset + limit, papers.awaiting())
+    }
+
+    override suspend fun document(id: Int): Document = op {
+        requireProfile()
+        papers.find(id)
+    }
+
+    override suspend fun signDocument(id: Int): Document = op {
+        requireProfile()
+        papers.sign(id)
+    }
+
+    override suspend fun documentLink(id: Int): DocumentLink = op {
+        requireProfile()
+        papers.find(id)
+        throw error(503, "method_unavailable", "В демо-режиме PDF не формируется — в рабочем приложении документ откроется в браузере.")
+    }
+
+    override suspend fun acceptOffer(version: String): OfferAcceptance = op {
+        requireProfile()
+        val doc = papers.accept(version)
+        OfferAcceptance(papers.offerStatus(), doc)
+    }
+
+    // endregion
+    // region Администратор: счета
 
     override suspend fun adminTopups(status: TopupStatus): List<Topup> = op {
         requireAdmin()

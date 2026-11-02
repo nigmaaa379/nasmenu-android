@@ -93,7 +93,7 @@ fun WalletScreen(state: MainTabsState) {
         val url = model.externalUrl ?: return@LaunchedEffect
         model.externalUrl = null
         if (!Dial.open(context, Intent(Intent.ACTION_VIEW, Uri.parse(url)))) {
-            model.notice = Notice("Не удалось открыть страницу карты — установите браузер.", Notice.Style.ERROR)
+            model.notice = Notice("Не удалось открыть страницу — установите браузер.", Notice.Style.ERROR)
         }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { model.onResume() } }
@@ -313,6 +313,10 @@ private fun InvoiceSheet(topup: Topup, model: WalletModel, onDismiss: () -> Unit
                 SText("Назначение платежа", TextRole.CAPTION_BOLD, color = Theme.colors.inkSoft, uppercase = true, tracking = 0.4f)
                 SText(topup.invoice.purpose, TextRole.BODY, color = Theme.colors.ink)
             }
+        }
+        if (topup.documentId != null) {
+            AsyncButton("Счёт в PDF", action = { model.openInvoicePdf(topup) }, kind = ButtonKind.OUTLINE, icon = SIcons.document,
+                modifier = Modifier.fillMaxWidth())
         }
         if (recipient == null) {
             InfoNote("Реквизиты для оплаты пришлёт поддержка — номер счёта ${topup.number}.", tone = StatusTone.ACCENT)

@@ -17,6 +17,7 @@ data class Meta(
     val tax: TaxMeta = TaxMeta(),
     val company: CompanyMeta = CompanyMeta(),
     val wallet: WalletMeta = WalletMeta(),
+    val documents: DocumentsMeta = DocumentsMeta(),
 ) {
     val cities: List<City> get() = regions.flatMap { it.cities }
     fun city(named: String): City? = cities.firstOrNull { it.name == named }

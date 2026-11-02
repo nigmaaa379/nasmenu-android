@@ -188,6 +188,18 @@ class WalletModel(
         return true
     }
 
+    /** Счёт в PDF: ссылка с сервера открывается в браузере. */
+    suspend fun openInvoicePdf(topup: Topup) {
+        val id = topup.documentId ?: return
+        val link = attempt({ api.documentLink(id) }) { notice = Notice.error(it) } ?: return
+        val url = SafeLinks.documentUrl(link.url, apiBase, allowHttp = debugLinks)
+        if (url == null) {
+            notice = Notice("Сервер вернул некорректную ссылку на счёт. Обратитесь в поддержку.", Notice.Style.ERROR)
+            return
+        }
+        externalUrl = url
+    }
+
     suspend fun cancelTopup(topup: Topup) {
         if (topup.status != TopupStatus.AWAITING) return
         val cancelled = attempt({ api.cancelTopup(topup.id) }) { notice = Notice.error(it) } ?: return

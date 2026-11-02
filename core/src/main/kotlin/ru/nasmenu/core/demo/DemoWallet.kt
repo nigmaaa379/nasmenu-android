@@ -175,6 +175,7 @@ internal class DemoWallet(private val meta: Meta, private val makeId: () -> Int,
                 purpose = "Пополнение баланса по счёту $number. Без НДС",
                 payer = company?.let { InvoicePayer(it.fullName, it.inn, it.kpp.ifEmpty { null }) },
             ),
+            documentId = DemoDocuments.INVOICE_BASE + id,
         )
     }
 
