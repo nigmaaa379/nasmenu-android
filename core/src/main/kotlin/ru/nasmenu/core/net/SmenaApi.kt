@@ -71,10 +71,31 @@ interface SmenaApi {
     // Безопасная сделка
     /** Статус оплаты смены (экран оплаты опрашивает его, пока работодатель платит в браузере). */
     suspend fun funding(shiftId: Int): FundingState
-    /** Создать оплату смены; в ответе — ссылка на страницу оплаты или уже оплаченная смена. */
-    suspend fun startFunding(shiftId: Int): FundingState
+    /**
+     * Оплатить смену: на странице платёжного партнёра ([FundingSource.CHECKOUT]), сохранённой картой [methodId]
+     * или с баланса компании. В ответе — ссылка на страницу оплаты (или подтверждения карты) либо уже оплаченная смена.
+     */
+    suspend fun startFunding(shiftId: Int, source: FundingSource = FundingSource.CHECKOUT, methodId: Int? = null): FundingState
     /** Спор по записи: деньги замораживаются до решения поддержки. */
     suspend fun openDispute(bookingId: Int, reason: String, comment: String): DisputeOpened
+
+    // Кошелёк
+    /** Деньги, способы оплаты и выплат, последние операции. */
+    suspend fun wallet(): Wallet
+    suspend fun walletTransactions(offset: Int, limit: Int = 50): Page<WalletTransaction>
+    /** Банки — участники СБП для выбора в форме. */
+    suspend fun sbpBanks(): List<String>
+    /** Исполнитель: номер телефона и банк для выплат по СБП. */
+    suspend fun addSbpPayout(phone: String, bank: String): PaymentMethod
+    /** Исполнитель: ссылка на страницу ввода карты для выплат (карту вводят у платёжного партнёра). */
+    suspend fun startPayoutCard(): CardLink
+    /** Работодатель: привязка карты — в ответе ссылка на страницу подтверждения у платёжного партнёра. */
+    suspend fun startCardBinding(): PaymentMethod
+    suspend fun setDefaultMethod(id: Int): PaymentMethod
+    suspend fun removeMethod(id: Int)
+    /** Работодатель: счёт на пополнение баланса (оплачивается с расчётного счёта компании). */
+    suspend fun createTopup(amount: Int): Topup
+    suspend fun cancelTopup(id: Int): Topup
 
     // Администратор
     suspend fun adminStats(): AdminStats
@@ -87,4 +108,8 @@ interface SmenaApi {
     suspend fun adminDisputes(scope: DisputeScope): AdminDisputes
     /** Решение спора: сколько из оплаты смены получает исполнитель (0…оплата смены). */
     suspend fun resolveDispute(id: Int, workerAmount: Int, comment: String): AdminDispute
+    /** Счета на пополнение: [TopupStatus.AWAITING] — ждут сверки с банковской выпиской. */
+    suspend fun adminTopups(status: TopupStatus = TopupStatus.AWAITING): List<Topup>
+    /** Зачислить пополнение после поступления денег; [bankRef] — номер платёжного поручения. */
+    suspend fun confirmTopup(id: Int, bankRef: String): Topup
 }
