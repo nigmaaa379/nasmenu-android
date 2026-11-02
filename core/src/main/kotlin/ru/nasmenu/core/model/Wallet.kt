@@ -118,6 +118,8 @@ data class Topup(
     @Serializable(InstantSerializer::class) val createdAt: Instant,
     @Serializable(InstantSerializer::class) val paidAt: Instant? = null,
     val invoice: Invoice,
+    /** Счёт в PDF (`GET /documents/{id}`); `null` — старый сервер. */
+    val documentId: Int? = null,
 )
 
 /** Деньги исполнителя: гарантировано по будущим сменам, к выплате, выплачено. */

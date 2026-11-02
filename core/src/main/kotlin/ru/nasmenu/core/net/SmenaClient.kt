@@ -249,6 +249,29 @@ class SmenaClient(
         return Page(items, meta?.hasMore ?: false, meta?.offset ?: offset)
     }
 
+    // Документы
+
+    override suspend fun documents(kind: DocumentKind?, offset: Int, limit: Int): DocumentList {
+        val query = buildList {
+            if (kind != null) add("kind" to kind.wire)
+            add("offset" to offset.toString())
+            add("limit" to limit.toString())
+        }
+        val root = parse(raw("GET", "/documents", query = query))
+        val items = decodeElement(root["data"], ListSerializer(Document.serializer()))
+        val meta = root["meta"]?.let { decodeElement(it, DocumentsListMeta.serializer()) }
+        return DocumentList(items, meta?.hasMore ?: false, meta?.awaiting ?: 0)
+    }
+
+    override suspend fun document(id: Int): Document = send("GET", "/documents/$id", ser = Document.serializer())
+
+    override suspend fun signDocument(id: Int): Document = send("POST", "/documents/$id/sign", ser = Document.serializer())
+
+    override suspend fun documentLink(id: Int): DocumentLink = send("POST", "/documents/$id/link", ser = DocumentLink.serializer())
+
+    override suspend fun acceptOffer(version: String): OfferAcceptance =
+        send("POST", "/legal/offer/accept", body = buildJsonObject { put("version", version) }, ser = OfferAcceptance.serializer())
+
     override suspend fun sbpBanks(): List<String> = send("GET", "/wallet/sbp-banks", ser = ListSerializer(String.serializer()))
 
     override suspend fun addSbpPayout(phone: String, bank: String): PaymentMethod =
@@ -490,3 +513,6 @@ private class CancellationWire(
     val maxStrikes: Int,
     val blocked: Boolean,
 )
+
+@Serializable
+private class DocumentsListMeta(val hasMore: Boolean = false, val awaiting: Int = 0)

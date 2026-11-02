@@ -97,6 +97,17 @@ interface SmenaApi {
     suspend fun createTopup(amount: Int): Topup
     suspend fun cancelTopup(id: Int): Topup
 
+    // Документы
+    /** Документы пользователя: [kind] `null` — все виды. */
+    suspend fun documents(kind: DocumentKind? = null, offset: Int = 0, limit: Int = 50): DocumentList
+    suspend fun document(id: Int): Document
+    /** Подписать акт простой электронной подписью. */
+    suspend fun signDocument(id: Int): Document
+    /** Короткоживущая ссылка на PDF для браузера. */
+    suspend fun documentLink(id: Int): DocumentLink
+    /** Принять оферту редакции [version] (из `me.offer`). */
+    suspend fun acceptOffer(version: String): OfferAcceptance
+
     // Администратор
     suspend fun adminStats(): AdminStats
     suspend fun pendingEmployers(): List<AdminUser>
