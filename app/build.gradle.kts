@@ -62,6 +62,11 @@ android {
             "String", "MAP_ATTRIBUTION",
             quoted(buildSetting("nasmenu.mapAttribution", "NASMENU_MAP_ATTRIBUTION", "© OpenStreetMap contributors")),
         )
+        // Пуши (FCM): параметры приложения из консоли Firebase. Пусто — приложение работает без пушей (docs/PUSH.md).
+        buildConfigField("String", "FIREBASE_APP_ID", quoted(buildSetting("nasmenu.firebaseAppId", "NASMENU_FIREBASE_APP_ID")))
+        buildConfigField("String", "FIREBASE_API_KEY", quoted(buildSetting("nasmenu.firebaseApiKey", "NASMENU_FIREBASE_API_KEY")))
+        buildConfigField("String", "FIREBASE_PROJECT_ID", quoted(buildSetting("nasmenu.firebaseProjectId", "NASMENU_FIREBASE_PROJECT_ID")))
+        buildConfigField("String", "FIREBASE_SENDER_ID", quoted(buildSetting("nasmenu.firebaseSenderId", "NASMENU_FIREBASE_SENDER_ID")))
     }
 
     signingConfigs {
@@ -160,6 +165,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.security.crypto)
     implementation(libs.osmdroid)
+    implementation(libs.firebase.messaging)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)

@@ -7,6 +7,8 @@
     <!-- Отметка «Я на месте» и точка смены на карте: одна точка по запросу, без фонового доступа. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- Пуши: запись на смену, оплата, документы, ответы поддержки (Android 13+ спрашивает разрешение). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <uses-feature android:name="android.hardware.location" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
@@ -34,6 +36,7 @@
     </queries>
 
     <application
+        android:name=".SmenaApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="false"
@@ -63,5 +66,20 @@
                 <data android:scheme="nasmenu" android:host="auth" />
             </intent-filter>
         </activity>
+
+        <!-- FCM: новый токен и уведомления, пока приложение открыто. В фоне уведомление показывает система в канале «События». -->
+        <service
+            android:name=".push.SmenaMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="events" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_notification" />
     </application>
 </manifest>

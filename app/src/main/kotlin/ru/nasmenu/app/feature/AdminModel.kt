@@ -16,6 +16,7 @@ import ru.nasmenu.core.model.AdminUser
 import ru.nasmenu.core.model.DisputeScope
 import ru.nasmenu.core.model.PendingPayouts
 import ru.nasmenu.core.model.Topup
+import ru.nasmenu.core.model.SupportStatus
 import ru.nasmenu.core.net.SmenaApi
 import ru.nasmenu.core.net.userMessage
 
@@ -30,6 +31,9 @@ class AdminModel(private val api: SmenaApi) {
     val disputes = mutableStateListOf<AdminDispute>()
     /** Счета на пополнение баланса, которые ждут поступления денег. */
     val topups = mutableStateListOf<Topup>()
+    /** Обращения в поддержку, которые ждут ответа (`null` — сервер без поддержки). */
+    var supportOpen: Int? by mutableStateOf(null)
+        private set
     var isLoading by mutableStateOf(false)
         private set
     var errorMessage: String? by mutableStateOf(null)
@@ -50,7 +54,8 @@ class AdminModel(private val api: SmenaApi) {
                     val d = async { api.adminDisputes(DisputeScope.OPEN) }
                     // Пополнение по счёту может быть выключено на сервере — панель грузится и без него.
                     val t = async { quietly { api.adminTopups() } ?: emptyList() }
-                    Loaded(s.await(), e.await(), p.await(), d.await().items, t.await())
+                    val h = async { quietly { api.adminSupport(SupportStatus.OPEN).open } }
+                    Loaded(s.await(), e.await(), p.await(), d.await().items, t.await(), h.await())
                 }
             }) { errorMessage = it.userMessage } ?: return
             stats = loaded.stats
@@ -61,6 +66,7 @@ class AdminModel(private val api: SmenaApi) {
             disputes.addAll(loaded.disputes)
             topups.clear()
             topups.addAll(loaded.topups)
+            supportOpen = loaded.supportOpen
         } finally {
             isLoading = false
         }
@@ -127,6 +133,7 @@ class AdminModel(private val api: SmenaApi) {
         val payouts: PendingPayouts,
         val disputes: List<AdminDispute>,
         val topups: List<Topup>,
+        val supportOpen: Int?,
     )
 
     private suspend fun refreshStats() {

@@ -28,6 +28,8 @@ data class Me(
     val offer: OfferStatus? = null,
     /** Сколько актов ждут подписи пользователя. */
     val documentsAwaiting: Int = 0,
+    /** Обращения в поддержку с непрочитанным ответом. */
+    val supportUnread: Int = 0,
 ) {
     fun hasIdentity(provider: String): Boolean = identities.any { it.provider == provider }
 }

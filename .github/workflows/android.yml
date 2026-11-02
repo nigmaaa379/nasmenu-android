@@ -43,6 +43,10 @@ jobs:
           NASMENU_KEY_ALIAS: ${{ secrets.NASMENU_KEY_ALIAS }}
           NASMENU_KEY_PASSWORD: ${{ secrets.NASMENU_KEY_PASSWORD }}
           NASMENU_MAP_TILE_URL: ${{ secrets.NASMENU_MAP_TILE_URL }}
+          NASMENU_FIREBASE_APP_ID: ${{ secrets.NASMENU_FIREBASE_APP_ID }}
+          NASMENU_FIREBASE_API_KEY: ${{ secrets.NASMENU_FIREBASE_API_KEY }}
+          NASMENU_FIREBASE_PROJECT_ID: ${{ secrets.NASMENU_FIREBASE_PROJECT_ID }}
+          NASMENU_FIREBASE_SENDER_ID: ${{ secrets.NASMENU_FIREBASE_SENDER_ID }}
         shell: bash
         run: set -o pipefail; gradle :app:assembleRelease :app:bundleRelease --console=plain 2>&1 | tee -a build.log
 

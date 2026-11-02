@@ -108,6 +108,20 @@ interface SmenaApi {
     /** Принять оферту редакции [version] (из `me.offer`). */
     suspend fun acceptOffer(version: String): OfferAcceptance
 
+    // Уведомления и поддержка
+    /** Токен FCM этого устройства: сервер шлёт на него пуши аккаунта. [environment] — `production` или `sandbox`. */
+    suspend fun registerDevice(token: String, environment: String = "production", appVersion: String = ""): PushDevice
+    /** Выход или отключение уведомлений: пуши аккаунта на токен больше не идут. */
+    suspend fun unregisterDevice(token: String)
+    /** Обращения пользователя, новые сверху. */
+    suspend fun supportTickets(offset: Int = 0, limit: Int = 50): SupportTickets
+    /** Обращение с перепиской; открытие отмечает ответ поддержки прочитанным. */
+    suspend fun supportTicket(id: Int): SupportTicket
+    suspend fun createSupportTicket(topic: String, message: String, subject: String = "", bookingId: Int? = null): SupportTicket
+    /** Сообщение в обращение; закрытое обращение открывается снова. */
+    suspend fun replySupport(id: Int, message: String): SupportTicket
+    suspend fun closeSupportTicket(id: Int): SupportTicket
+
     // Администратор
     suspend fun adminStats(): AdminStats
     suspend fun pendingEmployers(): List<AdminUser>
@@ -123,4 +137,10 @@ interface SmenaApi {
     suspend fun adminTopups(status: TopupStatus = TopupStatus.AWAITING): List<Topup>
     /** Зачислить пополнение после поступления денег; [bankRef] — номер платёжного поручения. */
     suspend fun confirmTopup(id: Int, bankRef: String): Topup
+    /** Обращения в поддержку: [status] `null` — все. */
+    suspend fun adminSupport(status: SupportStatus? = SupportStatus.OPEN): AdminSupportList
+    suspend fun adminSupportTicket(id: Int): AdminSupportTicket
+    /** Ответ поддержки: придёт пользователю пушем и в Telegram. */
+    suspend fun adminReplySupport(id: Int, message: String): AdminSupportTicket
+    suspend fun adminCloseSupport(id: Int): AdminSupportTicket
 }

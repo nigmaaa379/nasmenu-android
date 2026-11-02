@@ -62,10 +62,19 @@ import ru.nasmenu.core.model.Profile
 import ru.nasmenu.core.model.ProfileUpdate
 import ru.nasmenu.core.model.TaxInfo
 import ru.nasmenu.core.model.TaxStatus
+import ru.nasmenu.app.push.Notifications
+import ru.nasmenu.app.push.PushSetup
+import androidx.lifecycle.compose.LifecycleResumeEffect
 
 /** Профиль: анкета чеком, настройки уведомлений и города, выход и удаление аккаунта. */
 @Composable
-fun ProfileScreen(app: AppModel, env: AppEnvironment, onDocuments: () -> Unit = {}, onOffer: () -> Unit = {}) {
+fun ProfileScreen(
+    app: AppModel,
+    env: AppEnvironment,
+    onDocuments: () -> Unit = {},
+    onOffer: () -> Unit = {},
+    onSupport: () -> Unit = {},
+) {
     val profile = app.profile ?: return
     var showDelete by remember { mutableStateOf(false) }
     var showServer by remember { mutableStateOf(false) }
@@ -79,6 +88,8 @@ fun ProfileScreen(app: AppModel, env: AppEnvironment, onDocuments: () -> Unit = 
         if (profile.isWorker && tax != null) item { TaxCard(app, tax) }
         if (profile.isEmployer) item { CompanyCard(app, profile.company) }
         item { DocumentsCard(app, onDocuments, onOffer) }
+        item { SupportCard(app, onSupport) }
+        if (PushSetup.configured && !app.isDemo) item { NotificationsCard() }
         item { SignInMethods(app) }
         item { Settings(app, profile) }
         item {
@@ -331,6 +342,49 @@ private fun DocumentsCard(app: AppModel, onDocuments: () -> Unit, onOffer: () ->
             TextRole.CAPTION, color = Theme.colors.inkSoft)
         SmenaButton("Все документы", onClick = onDocuments, kind = ButtonKind.OUTLINE, icon = SIcons.document,
             modifier = Modifier.fillMaxWidth())
+    }
+}
+
+/** Поддержка: новые ответы и переход к обращениям. */
+@Composable
+private fun SupportCard(app: AppModel, onSupport: () -> Unit) {
+    val unread = app.me?.supportUnread ?: 0
+    PaperCard {
+        CardSectionTitle("Поддержка")
+        if (unread > 0) {
+            LeaderRow("Новые ответы", icon = SIcons.support) {
+                MarkedText(Format.count(unread, "ответ", "ответа", "ответов"), TextRole.BODY_BOLD)
+            }
+        }
+        SText("Вопрос по оплате, смене или документам — напишите, ответ придёт уведомлением.", TextRole.CAPTION,
+            color = Theme.colors.inkSoft)
+        SmenaButton(if (unread > 0) "Открыть обращения" else "Написать в поддержку", onClick = onSupport,
+            kind = if (unread > 0) ButtonKind.PINK else ButtonKind.OUTLINE, icon = SIcons.support, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+/** Пуши выключены в системе — подсказать, где включить. */
+@Composable
+private fun NotificationsCard() {
+    val context = LocalContext.current
+    var enabled by remember { mutableStateOf(Notifications.enabled(context)) }
+    LifecycleResumeEffect(Unit) {
+        enabled = Notifications.enabled(context)
+        onPauseOrDispose { }
+    }
+    PaperCard {
+        CardSectionTitle("Уведомления")
+        LeaderRow("Пуш-уведомления", if (enabled) "Включены" else "Выключены", icon = SIcons.bell)
+        if (!enabled) {
+            SText("Без уведомлений можно пропустить запись на смену, оплату или ответ поддержки.", TextRole.CAPTION,
+                color = Theme.colors.inkSoft)
+            SmenaButton("Включить в настройках", onClick = {
+                val intent = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { context.startActivity(intent) }
+            }, kind = ButtonKind.OUTLINE, icon = SIcons.bell, modifier = Modifier.fillMaxWidth())
+        }
     }
 }
 
