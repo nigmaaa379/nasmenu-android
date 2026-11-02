@@ -34,6 +34,7 @@ import ru.nasmenu.app.feature.AppModel
 import ru.nasmenu.app.feature.EmployerShiftsModel
 import ru.nasmenu.app.feature.MyBookingsModel
 import ru.nasmenu.app.feature.ShiftFeedModel
+import ru.nasmenu.app.feature.DocumentsModel
 import ru.nasmenu.app.feature.WalletModel
 import ru.nasmenu.app.BuildConfig
 import ru.nasmenu.app.ui.design.SIcons
@@ -47,6 +48,7 @@ enum class MainTab { FEED, BOOKINGS, EMPLOYER_SHIFTS, WALLET, ADMIN, PROFILE }
 sealed interface Route {
     data class ShiftDetail(val shiftId: Int, val preview: Shift?) : Route
     data class Roster(val shift: Shift) : Route
+    data object Documents : Route
 }
 
 /** Переключение вкладок из глубины экранов и сигнал «Мои смены» обновиться. */
@@ -56,7 +58,7 @@ class TabRouter(initial: MainTab) {
 }
 
 /** Состояние вкладок: модели экранов живут, пока пользователь не сменился, у каждой вкладки свой стек. */
-class MainTabsState(val app: AppModel, private val apiBase: String = "") {
+class MainTabsState(val app: AppModel, val apiBase: String = "") {
     private val profile = requireNotNull(app.profile)
     val initialTab = if (profile.isWorker) MainTab.FEED else MainTab.EMPLOYER_SHIFTS
     val router = TabRouter(initialTab)
@@ -67,6 +69,10 @@ class MainTabsState(val app: AppModel, private val apiBase: String = "") {
     val wallet by lazy { WalletModel(app.api, apiBase, BuildConfig.DEBUG) }
     val employerShifts by lazy { EmployerShiftsModel(app.api, app.now) }
     val admin by lazy { AdminModel(app.api) }
+    val documents by lazy { DocumentsModel(app.api, apiBase, BuildConfig.DEBUG) { app.refreshMe() } }
+
+    /** Лист оферты открыт вручную (из профиля или раздела «Документы»). */
+    var offerOpen by mutableStateOf(false)
 
     /** Открыта форма новой смены (поверх вкладок, как полноэкранный лист). */
     var formOpen by mutableStateOf(false)
@@ -155,6 +161,9 @@ fun MainTabs(app: AppModel, env: AppEnvironment) {
         ShiftFormScreen(state)
     }
     }
+    if (state.offerOpen || app.offerPrompt) {
+        OfferSheet(app, state.apiBase, BuildConfig.DEBUG) { state.offerOpen = false }
+    }
 }
 
 @Composable
@@ -165,7 +174,8 @@ private fun TabRoot(tab: MainTab, state: MainTabsState, env: AppEnvironment) {
         MainTab.EMPLOYER_SHIFTS -> EmployerShiftsScreen(state)
         MainTab.WALLET -> WalletScreen(state)
         MainTab.ADMIN -> AdminScreen(state)
-        MainTab.PROFILE -> ProfileScreen(state.app, env)
+        MainTab.PROFILE -> ProfileScreen(state.app, env, onDocuments = { state.push(Route.Documents) },
+            onOffer = { state.app.offerPostponed = false; state.offerOpen = true })
     }
 }
 
@@ -174,5 +184,6 @@ private fun RouteScreen(route: Route, state: MainTabsState) {
     when (route) {
         is Route.ShiftDetail -> ShiftDetailScreen(route, state)
         is Route.Roster -> RosterScreen(route, state)
+        Route.Documents -> DocumentsScreen(state)
     }
 }

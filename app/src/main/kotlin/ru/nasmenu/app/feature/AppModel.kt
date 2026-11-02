@@ -191,6 +191,21 @@ class AppModel(
     }
 
     /** Тихо обновить профиль (штрафы, рейтинг, блокировка) — без смены экрана при ошибке сети. */
+    /** Пользователь отложил оферту: лист не показывается сам до следующего запуска. */
+    var offerPostponed by mutableStateOf(false)
+
+    /** Показать лист принятия оферты: сервер требует её, а пользователь ещё не принял и не отложил. */
+    val offerPrompt: Boolean get() = me?.offer?.needsAcceptance == true && !offerPostponed
+
+    /** Принять текущую редакцию оферты. `true` — принята. */
+    suspend fun acceptOffer(): Boolean {
+        val offer = me?.offer ?: return false
+        val result = attempt({ api.acceptOffer(offer.version) }) { notice = Notice.error(it) } ?: return false
+        me = me?.copy(offer = result.offer)
+        notice = Notice("Оферта принята — документ в разделе «Документы».")
+        return true
+    }
+
     suspend fun refreshMe() {
         if (phase != Phase.Ready) return
         val current = quietly { api.me() } ?: return
