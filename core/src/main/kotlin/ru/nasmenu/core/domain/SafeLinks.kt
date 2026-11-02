@@ -38,6 +38,22 @@ object SafeLinks {
         return paymentHosts.any { host == it || host.endsWith(".$it") }
     }
 
+    /** Страницы входа Яндекс ID и VK ID. */
+    val oauthHosts: Set<String> = setOf("oauth.yandex.ru", "id.vk.com")
+
+    /**
+     * Страница входа провайдера: только HTTPS на [oauthHosts]. [allowAnyHost] — для отладочных сборок,
+     * где тестовый сервер сам изображает провайдера (в том числе по HTTP в локальной сети).
+     */
+    fun isOAuthUrl(raw: String?, allowAnyHost: Boolean = false): Boolean {
+        val uri = parse(raw) ?: return false
+        val scheme = uri.scheme.lowercase()
+        if (uri.rawUserInfo != null) return false
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
+        if (allowAnyHost) return (scheme == "https" || scheme == "http") && host.isNotEmpty()
+        return scheme == "https" && uri.port == -1 && host in oauthHosts
+    }
+
     private fun parse(raw: String?): URI? {
         val text = raw?.trim()?.takeIf { it.isNotEmpty() && it.none(Char::isWhitespace) } ?: return null
         return try {

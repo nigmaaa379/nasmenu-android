@@ -7,6 +7,7 @@ import ru.nasmenu.core.model.City
 import ru.nasmenu.core.model.Dispute
 import ru.nasmenu.core.model.DisputeParty
 import ru.nasmenu.core.model.EmployerSummary
+import ru.nasmenu.core.model.Identity
 import ru.nasmenu.core.model.Me
 import ru.nasmenu.core.model.Meta
 import ru.nasmenu.core.model.Payout
@@ -43,7 +44,7 @@ internal data class DemoPayout(val payout: Payout, val workerId: Long, val booki
 
 /** Состояние демо-сервера: чужие работодатели, исполнители, смены во всех городах. */
 internal class DemoStore(val meta: Meta, val userId: Long) {
-    var me = Me(telegramId = userId, isAdmin = true, registered = false, profile = null)
+    var me = freshMe(userId, Instant.EPOCH)
     val shifts = linkedMapOf<Int, DemoShift>()
     val bookings = linkedMapOf<Int, DemoBooking>()
     val payouts = linkedMapOf<Int, DemoPayout>()
@@ -52,6 +53,12 @@ internal class DemoStore(val meta: Meta, val userId: Long) {
     private var nextId = 100
 
     companion object {
+        /** Новый демо-аккаунт: вход через Telegram. */
+        fun freshMe(userId: Long, now: Instant) = Me(
+            userId = userId, telegramId = 100_000 + userId, isAdmin = true, registered = false, profile = null,
+            identities = listOf(Identity(1, "telegram", "Telegram", "@demo_user", now, removable = true)),
+        )
+
         const val NO_BANK = "Исполнитель не указал банк для выплаты по СБП"
     }
 

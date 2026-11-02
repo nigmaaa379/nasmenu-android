@@ -8,8 +8,17 @@ enum class BookingScope(val wire: String) { ACTIVE("active"), ALL("all") }
 interface SmenaApi {
     // Вход
     suspend fun startLogin(): LoginStart
-    /** Опрос входа: [LoginPoll.Pending], пока пользователь не подтвердил вход в боте. */
-    suspend fun pollLogin(id: String, secret: String): LoginPoll
+    /**
+     * Опрос или завершение входа: [LoginPoll.Pending], пока пользователь не подтвердил вход в боте.
+     * [code] — код из возврата `nasmenu://auth` после Яндекс ID или VK ID.
+     */
+    suspend fun pollLogin(id: String, secret: String, code: String? = null): LoginPoll
+    /** Отправить код на почту или по SMS. */
+    suspend fun startOtp(channel: OtpChannel, destination: String): OtpChallenge
+    /** Войти по коду; новый адрес или номер создаёт аккаунт. */
+    suspend fun verifyOtp(id: String, code: String): SessionToken
+    /** Начать вход через Яндекс ID или VK ID (`yandex`, `vk`). */
+    suspend fun startOAuth(provider: String): OAuthStart
     suspend fun hasSession(): Boolean
     /** Завершает сессию локально и, если получится, отзывает токен на сервере. */
     suspend fun logout()
@@ -21,6 +30,13 @@ interface SmenaApi {
     suspend fun registerEmployer(registration: EmployerRegistration): Me
     suspend fun updateProfile(update: ProfileUpdate): Me
     suspend fun deleteAccount()
+
+    // Способы входа аккаунта
+    suspend fun linkTelegram(): LoginStart
+    suspend fun linkOAuth(provider: String): OAuthStart
+    suspend fun linkOtp(channel: OtpChannel, destination: String): OtpChallenge
+    suspend fun confirmLinkOtp(id: String, code: String): Identity
+    suspend fun unlinkIdentity(id: Long)
 
     // Смены
     suspend fun shifts(city: String?, category: String?, limit: Int, offset: Int): Page<Shift>
