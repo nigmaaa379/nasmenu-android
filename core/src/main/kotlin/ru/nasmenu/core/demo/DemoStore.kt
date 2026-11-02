@@ -33,6 +33,9 @@ internal data class DemoShift(
     val extraBooked: Int = 0,
     /** Когда работодатель внёс оплату смены (безопасная сделка). */
     val paidAt: Instant? = null,
+    /** Чем оплачена: страница оплаты, сохранённая карта или баланс. */
+    val source: ru.nasmenu.core.model.FundingSource? = null,
+    val methodTitle: String? = null,
 )
 
 internal data class DemoBooking(
@@ -94,6 +97,12 @@ internal class DemoStore(val meta: Meta, val userId: Long) {
         )
 
         const val NO_BANK = "Исполнитель не указал банк для выплаты по СБП"
+        /** Участники СБП — как список сервера, пока платёжный партнёр не отдал свой. */
+        val SBP_BANKS = listOf(
+            "Сбербанк", "Т-Банк", "ВТБ", "Альфа-Банк", "Газпромбанк", "Райффайзенбанк", "Озон Банк", "Яндекс Банк",
+            "Совкомбанк", "Почта Банк", "ПСБ", "Росбанк", "МТС Банк", "Россельхозбанк", "Уралсиб", "Открытие",
+            "Банк РНКБ", "Генбанк", "ЧБРР", "Банк Санкт-Петербург", "Ак Барс", "Хоум Банк", "Ренессанс Банк",
+        )
     }
 
     fun makeId(): Int = ++nextId
