@@ -20,6 +20,7 @@ import ru.nasmenu.core.model.Role
 import ru.nasmenu.core.model.Rules
 import ru.nasmenu.core.model.Shift
 import ru.nasmenu.core.model.ShiftDetail
+import ru.nasmenu.core.model.TaxInfo
 import ru.nasmenu.core.net.ApiError
 import ru.nasmenu.core.net.BookingScope
 import ru.nasmenu.core.net.SmenaApi
@@ -109,6 +110,10 @@ class ShiftDetailModel(
     private val role: Role?,
     private val rules: Rules,
     private val now: () -> Instant = Instant::now,
+    /** Налоговый статус исполнителя из профиля — берётся при каждом расчёте, чтобы «Проверить снова» сразу открыло запись. */
+    private val tax: () -> TaxInfo? = { null },
+    /** Сервер отказал из-за статуса самозанятого — обновить профиль. */
+    private val onTaxRequired: suspend () -> Unit = {},
 ) {
     var detail: ShiftDetail? by mutableStateOf(preview?.let { ShiftDetail(it, null) })
         private set
@@ -128,7 +133,7 @@ class ShiftDetailModel(
     val bookability: Bookability?
         get() {
             val d = detail ?: return null
-            return Bookability.of(d.shift, d.myBooking, role, rules, now(), Bookability.conflict(d.shift, activeBookings))
+            return Bookability.of(d.shift, d.myBooking, role, rules, now(), Bookability.conflict(d.shift, activeBookings), tax())
         }
 
     suspend fun load() = coroutineScope {
@@ -150,8 +155,13 @@ class ShiftDetailModel(
         if (isBooking || bookability != Bookability.Available) return null
         isBooking = true
         try {
-            val booking = attempt({ api.book(shiftId) }) { notice = Notice.error(it) }
+            var taxRequired = false
+            val booking = attempt({ api.book(shiftId) }) {
+                taxRequired = (it as? ApiError)?.code == "tax_status_required"
+                notice = Notice.error(it)
+            }
             if (booking == null) {
+                if (taxRequired) onTaxRequired()
                 load()
                 return null
             }

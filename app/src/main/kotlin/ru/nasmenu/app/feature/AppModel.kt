@@ -204,6 +204,20 @@ class AppModel(
         return updated != null
     }
 
+    /** Проверить статус самозанятого снова; [inn] — исправленный ИНН. Ошибку — уведомлением. */
+    suspend fun checkTax(inn: String? = null): Boolean {
+        val updated = attempt({ api.checkTaxStatus(inn) }) { notice = Notice.error(it) } ?: return false
+        me = updated
+        val tax = updated.profile?.tax
+        notice = when {
+            tax == null -> null
+            tax.canBook -> Notice("Статус подтверждён — можно брать смены.")
+            tax.isChecking -> Notice("ФНС пока не ответила — проверим ещё раз автоматически.", Notice.Style.INFO)
+            else -> Notice("По данным ФНС статус не найден.", Notice.Style.INFO)
+        }
+        return true
+    }
+
     suspend fun signOut() {
         api.logout()
         me = null
