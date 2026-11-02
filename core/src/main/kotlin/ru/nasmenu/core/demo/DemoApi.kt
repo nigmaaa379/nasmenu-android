@@ -11,6 +11,13 @@ import ru.nasmenu.core.domain.Validation
 import ru.nasmenu.core.domain.issues
 import ru.nasmenu.core.domain.trimmed
 import ru.nasmenu.core.model.AdminDispute
+import ru.nasmenu.core.model.AdminSupportList
+import ru.nasmenu.core.model.AdminSupportTicket
+import ru.nasmenu.core.model.PushDevice
+import ru.nasmenu.core.model.SupportStatus
+import ru.nasmenu.core.model.SupportTicket
+import ru.nasmenu.core.model.SupportTickets
+import ru.nasmenu.core.model.SupportUser
 import ru.nasmenu.core.model.CardLink
 import ru.nasmenu.core.model.Document
 import ru.nasmenu.core.model.DocumentKind
@@ -122,6 +129,12 @@ class DemoApi(
     /** Оферта, договоры, акты и счета — из записей и пополнений. */
     private val papers = DemoDocuments(store, purse, clock, offerAccepted)
 
+    /** Обращения в поддержку. */
+    private val help = DemoSupport(meta.support, clock)
+
+    /** Токены устройств, которые приложение зарегистрировало в демо (для тестов). */
+    val devices = mutableSetOf<String>()
+
     init {
         val start = clock()
         store.seedMarketplace(start)
@@ -134,6 +147,7 @@ class DemoApi(
             null -> Unit
         }
         if (registeredAs == Role.EMPLOYER) purse.seedEmployer(start, me.profile?.company)
+        if (registeredAs != null) help.seed(start)
     }
 
     /** Что «ответит ФНС» при регистрации исполнителя: `false` — не самозанятый (для демо и тестов). */
@@ -150,7 +164,13 @@ class DemoApi(
     private val escrow get() = meta.escrow
 
     /** Профиль с офертой и счётчиком актов на подпись — как `GET /me` сервера. */
-    private fun meView(): Me = if (me.registered) me.copy(offer = papers.offerStatus(), documentsAwaiting = papers.awaiting()) else me
+    private fun meView(): Me = if (me.registered) {
+        me.copy(offer = papers.offerStatus(), documentsAwaiting = papers.awaiting(), supportUnread = help.unread())
+    } else {
+        me.copy(supportUnread = help.unread())
+    }
+
+    private fun supportUser() = SupportUser(USER_ID, me.profile?.fullName ?: "Без анкеты", me.profile?.role, me.profile?.phone)
 
     private suspend fun <T> op(block: () -> T): T {
         if (latencyMs > 0) delay(latencyMs)
@@ -263,7 +283,7 @@ class DemoApi(
     private fun companyOf(requisites: CompanyRequisites, checked: Instant = clock()): Company {
         val form = meta.company.legalForms.firstOrNull { it.code == requisites.legalForm }?.title ?: ""
         val basis = meta.company.signatoryBases.firstOrNull { it.code == requisites.signatoryBasis }?.title ?: ""
-        val found = registryLookup(requisites.inn)
+        val found = DemoRegistry.company(requisites.inn)
         return Company(
             legalForm = requisites.legalForm, legalFormTitle = form, inn = requisites.inn, kpp = requisites.kpp,
             ogrn = requisites.ogrn, fullName = requisites.fullName, shortName = requisites.shortName,
@@ -319,7 +339,7 @@ class DemoApi(
         val issues = linkedMapOf<String, String>()
         Validation.companyInn(digits, individual = digits.length == 12).collect(issues)
         if (issues.isNotEmpty()) throw error(422, "validation_failed", "Проверьте ИНН.", listOf(FieldError("inn", issues.values.first())))
-        registryLookup(digits) ?: throw error(404, "not_found", "Организация с таким ИНН не найдена — заполните реквизиты вручную.")
+        DemoRegistry.company(digits) ?: throw error(404, "not_found", "Организация с таким ИНН не найдена — заполните реквизиты вручную.")
     }
 
     override suspend fun lookupBank(bik: String): BankLookup = op {
@@ -329,26 +349,6 @@ class DemoApi(
         if (clean == null) throw error(422, "validation_failed", "Проверьте БИК.", listOf(FieldError("bik", issues.values.first())))
         if (clean == DemoStore.DEMO_BIK) BankLookup(clean, "ПАО Сбербанк", "30101810400000000225")
         else BankLookup(clean, "ТЕСТОВЫЙ БАНК", Validation.withAccountKey(clean, "30101810" + "0" + "00000000" + clean.takeLast(3), corr = true))
-    }
-
-    /** Демо-ЕГРЮЛ: любой корректный ИНН «находится»; 7728168971 — ликвидированная компания. */
-    private fun registryLookup(inn: String): CompanyLookup? {
-        if (!Validation.isValidInn(inn)) return null
-        if (inn.length == 12) {
-            return CompanyLookup(
-                legalForm = "ip", inn = inn, ogrn = "304500116000157", fullName = "Индивидуальный предприниматель Иванов Иван Иванович",
-                shortName = "ИП Иванов И. И.", legalAddress = "", status = "active", statusTitle = "Действует",
-                managerName = "Иванов Иван Иванович", managerPost = "Индивидуальный предприниматель",
-            )
-        }
-        val liquidated = inn == "7728168971"
-        return CompanyLookup(
-            legalForm = "ooo", inn = inn, kpp = inn.take(4) + "01001", ogrn = "1027700132195",
-            fullName = "Общество с ограниченной ответственностью «Демо ${inn.takeLast(3)}»", shortName = "ООО «Демо ${inn.takeLast(3)}»",
-            legalAddress = "295000, Республика Крым, г. Симферополь, ул. Киевская, д. 1",
-            status = if (liquidated) "liquidated" else "active", statusTitle = if (liquidated) "Ликвидирована" else "Действует",
-            active = !liquidated, managerName = "Петров Пётр Петрович", managerPost = "Генеральный директор",
-        )
     }
 
     override suspend fun updateProfile(update: ProfileUpdate): Me = op {
@@ -411,6 +411,8 @@ class DemoApi(
         bookings.entries.removeAll { it.value.workerId == USER_ID }
         shifts.entries.removeAll { it.value.ownerId == USER_ID }
         me = DemoStore.freshMe(USER_ID, clock())
+        help.forget()
+        devices.clear()
         signedIn = false
     }
 
@@ -845,6 +847,67 @@ class DemoApi(
     override suspend fun confirmTopup(id: Int, bankRef: String): Topup = op {
         requireAdmin()
         purse.confirmTopup(id)
+    }
+
+    // endregion
+    // region Уведомления и поддержка
+
+    override suspend fun registerDevice(token: String, environment: String, appVersion: String): PushDevice = op {
+        requireSession()
+        if (token.isBlank()) throw error(422, "validation_failed", "Пустой токен устройства.", listOf(FieldError("token", "Пустой токен устройства.")))
+        devices += token
+        PushDevice("android", environment, pushEnabled = meta.push.android)
+    }
+
+    override suspend fun unregisterDevice(token: String) = op {
+        requireSession()
+        devices -= token
+        Unit
+    }
+
+    override suspend fun supportTickets(offset: Int, limit: Int): SupportTickets = op {
+        requireSession()
+        help.list(offset, limit)
+    }
+
+    override suspend fun supportTicket(id: Int): SupportTicket = op {
+        requireSession()
+        help.get(id)
+    }
+
+    override suspend fun createSupportTicket(topic: String, message: String, subject: String, bookingId: Int?): SupportTicket = op {
+        requireSession()
+        help.create(topic, message, subject, bookingId)
+    }
+
+    override suspend fun replySupport(id: Int, message: String): SupportTicket = op {
+        requireSession()
+        help.reply(id, message)
+    }
+
+    override suspend fun closeSupportTicket(id: Int): SupportTicket = op {
+        requireSession()
+        help.close(id)
+    }
+
+    override suspend fun adminSupport(status: SupportStatus?): AdminSupportList = op {
+        requireAdmin()
+        help.adminList(status, supportUser())
+    }
+
+    override suspend fun adminSupportTicket(id: Int): AdminSupportTicket = op {
+        requireAdmin()
+        help.adminGet(id, supportUser())
+    }
+
+    override suspend fun adminReplySupport(id: Int, message: String): AdminSupportTicket = op {
+        requireAdmin()
+        help.adminReply(id, message, supportUser())
+    }
+
+    override suspend fun adminCloseSupport(id: Int): AdminSupportTicket = op {
+        requireAdmin()
+        help.adminClose(id, supportUser())
     }
 
     // endregion
