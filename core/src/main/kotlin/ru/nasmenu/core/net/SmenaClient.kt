@@ -1,12 +1,15 @@
 package ru.nasmenu.core.net
 
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import ru.nasmenu.core.model.*
@@ -41,12 +44,22 @@ class SmenaClient(
 
     override suspend fun hasSession(): Boolean = validToken() != null
 
-    /** Выход всегда завершается локально; отзыв токена на сервере — по возможности. */
+    /**
+     * Выход всегда завершается локально; отзыв токена на сервере — по возможности.
+     * Токен стирается и при ошибке сети, и при отмене корутины (уход с экрана во время запроса).
+     */
     override suspend fun logout() {
-        if (validToken() != null) {
-            runCatching { raw("DELETE", "/auth/session", authorized = true, reportsUnauthorized = false) }
+        try {
+            if (validToken() != null) {
+                try {
+                    raw("DELETE", "/auth/session", authorized = true, reportsUnauthorized = false)
+                } catch (e: ApiError) {
+                    // Сервер недоступен или сессия уже отозвана — локальный выход важнее.
+                }
+            }
+        } finally {
+            withContext(NonCancellable) { tokens.clear() }
         }
-        tokens.clear()
     }
 
     // Профиль
@@ -109,32 +122,18 @@ class SmenaClient(
 
     override suspend fun myBookings(scope: BookingScope, limit: Int): List<Booking> {
         val root = parse(raw("GET", "/me/bookings", query = listOf("scope" to scope.wire, "limit" to limit.toString())))
-        return try {
-            root["data"]!!.jsonArray.map { booking(it.jsonObject) }
-        } catch (e: ApiError) {
-            throw e
-        } catch (e: Exception) {
-            throw ApiError.Decoding(e.toString())
-        }
+        return decodeElement(root["data"], ListSerializer(JsonObject.serializer())).map(::booking)
     }
 
     override suspend fun cancelBooking(id: Int): BookingCancellation {
-        val data = dataObject(raw("POST", "/bookings/$id/cancel"))
-        return try {
-            val b = data["booking"]!!.jsonObject
-            fun int(k: String) = data[k]!!.toString().toInt()
-            BookingCancellation(
-                booking = booking(b),
-                late = data["late"].toString() == "true",
-                strikes = int("strikes"),
-                maxStrikes = int("max_strikes"),
-                blocked = data["blocked"].toString() == "true",
-            )
-        } catch (e: ApiError) {
-            throw e
-        } catch (e: Exception) {
-            throw ApiError.Decoding(e.toString())
-        }
+        val wire = decodeElement(dataObject(raw("POST", "/bookings/$id/cancel")), CancellationWire.serializer())
+        return BookingCancellation(
+            booking = booking(wire.booking),
+            late = wire.late,
+            strikes = wire.strikes,
+            maxStrikes = wire.maxStrikes,
+            blocked = wire.blocked,
+        )
     }
 
     override suspend fun checkIn(bookingId: Int, proof: CheckInProof): Booking {
@@ -199,14 +198,8 @@ class SmenaClient(
 
     override suspend fun adminDisputes(scope: DisputeScope): AdminDisputes {
         val root = parse(raw("GET", "/admin/disputes", query = listOf("status" to scope.wire)))
-        val items = try {
-            root["data"]!!.jsonArray.map { adminDispute(it.jsonObject) }
-        } catch (e: ApiError) {
-            throw e
-        } catch (e: Exception) {
-            throw ApiError.Decoding(e.toString())
-        }
-        val open = (root["meta"] as? JsonObject)?.get("open")?.toString()?.toIntOrNull()
+        val items = decodeElement(root["data"], ListSerializer(JsonObject.serializer())).map(::adminDispute)
+        val open = root["meta"]?.let { decodeElement(it, ListMeta.serializer()) }?.open
         return AdminDisputes(items, open ?: items.count { it.dispute.status == DisputeStatus.OPEN })
     }
 
@@ -282,15 +275,11 @@ class SmenaClient(
 
     private fun enc(v: String) = URLEncoder.encode(v, "UTF-8").replace("+", "%20")
 
-    private fun booking(obj: JsonObject): Booking = try {
-        Booking(
-            record = json.decodeFromJsonElement(BookingRecord.serializer(), obj),
-            shift = json.decodeFromJsonElement(Shift.serializer(), obj["shift"]!!),
-            employerPhone = obj["employer_phone"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { p -> p.isString }?.content },
-        )
-    } catch (e: Exception) {
-        throw ApiError.Decoding(e.toString())
-    }
+    private fun booking(obj: JsonObject): Booking = Booking(
+        record = decodeElement(obj, BookingRecord.serializer()),
+        shift = decodeElement(obj["shift"] ?: throw ApiError.Decoding("в записи нет поля shift"), Shift.serializer()),
+        employerPhone = (obj["employer_phone"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+    )
 
     private fun parse(response: HttpResponse): JsonObject = try {
         json.parseToJsonElement(response.text).jsonObject
@@ -298,18 +287,15 @@ class SmenaClient(
         throw ApiError.Decoding(e.toString())
     }
 
-    private fun dataObject(response: HttpResponse): JsonObject = try {
-        parse(response)["data"]!!.jsonObject
-    } catch (e: ApiError) {
-        throw e
-    } catch (e: Exception) {
-        throw ApiError.Decoding(e.toString())
-    }
+    private fun dataObject(response: HttpResponse): JsonObject =
+        parse(response)["data"] as? JsonObject ?: throw ApiError.Decoding("поле data — не объект")
 
     private fun <T> decode(response: HttpResponse, ser: KSerializer<T>): T = decodeElement(parse(response)["data"], ser)
 
     private fun <T> decodeElement(element: JsonElement?, ser: KSerializer<T>): T = try {
         json.decodeFromJsonElement(ser, element ?: throw SerializationException("нет поля data"))
+    } catch (e: ApiError) {
+        throw e
     } catch (e: Exception) {
         throw ApiError.Decoding(e.toString())
     }
@@ -319,8 +305,12 @@ class SmenaClient(
         fun segment(value: String): String = value.filter { it.isLetterOrDigit() && it.code < 128 || it == '-' || it == '_' }
 
         fun serverError(response: HttpResponse): ApiError.Server {
-            runCatching {
-                val env = SmenaJson.json.decodeFromString(ErrorEnvelope.serializer(), response.text)
+            val env = try {
+                SmenaJson.json.decodeFromString(ErrorEnvelope.serializer(), response.text)
+            } catch (e: Exception) {
+                null // не конверт ошибки API (прокси, HTML-страница) — сообщение по коду ответа
+            }
+            if (env != null) {
                 return ApiError.Server(response.status, env.error.code, env.error.message, env.error.details ?: emptyList())
             }
             val message = when {
@@ -333,3 +323,13 @@ class SmenaClient(
         }
     }
 }
+
+/** Ответ `POST /bookings/{id}/cancel`: все поля обязательны — неполный ответ даёт [ApiError.Decoding]. */
+@Serializable
+private class CancellationWire(
+    val booking: JsonObject,
+    val late: Boolean,
+    val strikes: Int,
+    val maxStrikes: Int,
+    val blocked: Boolean,
+)

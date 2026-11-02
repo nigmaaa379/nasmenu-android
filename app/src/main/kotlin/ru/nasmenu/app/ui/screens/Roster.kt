@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.launch
+import ru.nasmenu.app.BuildConfig
 import ru.nasmenu.app.feature.Notice
 import ru.nasmenu.app.feature.RosterModel
 import ru.nasmenu.app.ui.design.AddressRow
@@ -60,6 +61,7 @@ import ru.nasmenu.app.ui.theme.TextRole
 import ru.nasmenu.app.ui.theme.Theme
 import ru.nasmenu.core.domain.EscrowText
 import ru.nasmenu.core.domain.Format
+import ru.nasmenu.core.domain.SafeLinks
 import ru.nasmenu.core.domain.RosterActions
 import ru.nasmenu.core.domain.StatusTone
 import ru.nasmenu.core.domain.employerHint
@@ -88,6 +90,10 @@ fun RosterScreen(route: Route.Roster, state: MainTabsState) {
     LaunchedEffect(model.paymentUrl) {
         val url = model.paymentUrl ?: return@LaunchedEffect
         model.paymentUrl = null
+        if (!SafeLinks.isPaymentUrl(url, allowAnyHttpsHost = BuildConfig.DEBUG)) {
+            model.notice = Notice("Сервер вернул некорректную ссылку на оплату.", Notice.Style.ERROR)
+            return@LaunchedEffect
+        }
         if (!Dial.open(context, Intent(Intent.ACTION_VIEW, Uri.parse(url)))) {
             model.notice = Notice("Не удалось открыть страницу оплаты — установите браузер.", Notice.Style.ERROR)
         }

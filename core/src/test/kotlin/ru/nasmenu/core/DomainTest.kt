@@ -3,6 +3,7 @@ package ru.nasmenu.core
 import ru.nasmenu.core.domain.Checked
 import ru.nasmenu.core.domain.Format
 import ru.nasmenu.core.domain.MoscowTime
+import ru.nasmenu.core.domain.SafeLinks
 import ru.nasmenu.core.domain.ServerAddress
 import ru.nasmenu.core.domain.Validation
 import kotlin.test.Test
@@ -55,9 +56,40 @@ class DomainTest {
 
     @Test fun serverAddress() {
         assertEquals(Checked.Ok("https://api.nasmenu.ru"), ServerAddress.parse("api.nasmenu.ru/"))
-        assertEquals(Checked.Ok("http://192.168.1.5:8080"), ServerAddress.parse("http://192.168.1.5:8080"))
+        assertEquals(Checked.Ok("http://192.168.1.5:8080"), ServerAddress.parse("http://192.168.1.5:8080", allowPrivateNetwork = true))
+        // В релизе HTTP в локальную сеть запрещён network_security_config — адрес не принимается заранее.
+        assertTrue(ServerAddress.parse("http://192.168.1.5:8080") is Checked.Bad)
+        assertEquals(Checked.Ok("http://10.0.2.2:8080"), ServerAddress.parse("http://10.0.2.2:8080"))
+        assertEquals(Checked.Ok("http://smena.local:8080"), ServerAddress.parse("http://smena.local:8080"))
         assertTrue(ServerAddress.parse("http://example.com") is Checked.Bad)
         assertTrue(ServerAddress.parse("ftp://example.com") is Checked.Bad)
         assertTrue(ServerAddress.parse("nohost") is Checked.Bad)
+    }
+
+    @Test fun telegramLinks() {
+        assertTrue(SafeLinks.isTelegramLink("tg://resolve?domain=nasmenu_bot&start=login_abc"))
+        assertTrue(SafeLinks.isTelegramLink("https://t.me/nasmenu_bot?start=login_abc"))
+        assertFalse(SafeLinks.isTelegramLink("https://t.me.evil.ru/nasmenu_bot"))
+        assertFalse(SafeLinks.isTelegramLink("http://t.me/nasmenu_bot"))
+        assertFalse(SafeLinks.isTelegramLink("https://user@t.me/nasmenu_bot"))
+        assertFalse(SafeLinks.isTelegramLink("tg://msg_url?url=https://evil.ru"))
+        assertFalse(SafeLinks.isTelegramLink("intent://scan/#Intent;scheme=zxing;end"))
+        assertFalse(SafeLinks.isTelegramLink("javascript:alert(1)"))
+        assertFalse(SafeLinks.isTelegramLink(""))
+        assertFalse(SafeLinks.isTelegramLink(null))
+    }
+
+    @Test fun paymentLinks() {
+        assertTrue(SafeLinks.isPaymentUrl("https://yoomoney.ru/checkout/payments/v2/contract?orderId=1"))
+        assertTrue(SafeLinks.isPaymentUrl("https://checkout.yookassa.ru/pay/1"))
+        assertFalse(SafeLinks.isPaymentUrl("http://yoomoney.ru/checkout"))
+        assertFalse(SafeLinks.isPaymentUrl("https://yoomoney.ru.evil.com/checkout"))
+        assertFalse(SafeLinks.isPaymentUrl("https://evilyoomoney.ru/checkout"))
+        assertFalse(SafeLinks.isPaymentUrl("https://yoomoney.ru@evil.com/checkout"))
+        assertFalse(SafeLinks.isPaymentUrl("file:///sdcard/pay.html"))
+        assertFalse(SafeLinks.isPaymentUrl("https://pay.example.test/checkout/1"))
+        assertTrue(SafeLinks.isPaymentUrl("https://pay.example.test/checkout/1", allowAnyHttpsHost = true))
+        assertFalse(SafeLinks.isPaymentUrl("intent://pay#Intent;end", allowAnyHttpsHost = true))
+        assertFalse(SafeLinks.isPaymentUrl(null))
     }
 }
