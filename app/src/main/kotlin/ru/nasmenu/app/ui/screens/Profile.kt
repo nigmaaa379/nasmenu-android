@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -68,6 +69,7 @@ fun ProfileScreen(app: AppModel, env: AppEnvironment) {
                 SmenaButton("Удалить аккаунт", onClick = { showDelete = true }, kind = ButtonKind.DANGER, compact = true, icon = SIcons.trash)
             }
         }
+        item { LegalLinks(env) }
         item {
             Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 SText("НаСмену ${env.appVersion}", TextRole.CAPTION, color = Theme.colors.onGroundDim)
@@ -118,6 +120,23 @@ private fun Settings(app: AppModel, profile: Profile) {
                 }
             }
         }
+    }
+}
+
+/** Документы на сайте сервера: те же ссылки указаны в карточках App Store, Google Play и RuStore. */
+@Composable
+private fun LegalLinks(env: AppEnvironment) {
+    val uri = LocalUriHandler.current
+    val base = env.serverUrl.trimEnd('/')
+    fun open(path: String) {
+        runCatching { uri.openUri("$base/legal/$path") }
+    }
+    PaperCard {
+        CardSectionTitle("Документы")
+        SmenaButton("Политика конфиденциальности", onClick = { open("privacy") }, kind = ButtonKind.OUTLINE, compact = true,
+            icon = SIcons.document)
+        SmenaButton("Пользовательское соглашение", onClick = { open("terms") }, kind = ButtonKind.OUTLINE, compact = true,
+            icon = SIcons.document)
     }
 }
 

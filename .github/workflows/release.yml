@@ -1,0 +1,81 @@
+name: Android release
+
+# Подписанные AAB (Google Play, RuStore) и APK. Запуск: тег android-v1.0.0 или вручную.
+on:
+  push:
+    tags: ['android-v*']
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: Версия (versionName)
+        required: true
+        default: 1.0.0
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ключ подписи задан
+        env:
+          KEYSTORE: ${{ secrets.NASMENU_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "::error::Нет секрета NASMENU_KEYSTORE_B64 — релиз нельзя подписать отладочным ключом. См. docs/RELEASE.md"
+            exit 1
+          fi
+
+      - name: Версия
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then name="${GITHUB_REF_NAME#android-v}"; else name="${{ inputs.version_name }}"; fi
+          # versionCode только растёт: номер запуска workflow + запас над версиями, выпущенными вручную.
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "code=$(( ${{ github.run_number }} + 100 ))" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+
+      - name: Тесты
+        run: gradle :core:test :app:testDebugUnitTest --console=plain
+
+      - name: Подписанные AAB и APK
+        env:
+          NASMENU_KEYSTORE_B64: ${{ secrets.NASMENU_KEYSTORE_B64 }}
+          NASMENU_KEYSTORE_PASSWORD: ${{ secrets.NASMENU_KEYSTORE_PASSWORD }}
+          NASMENU_KEY_ALIAS: ${{ secrets.NASMENU_KEY_ALIAS }}
+          NASMENU_KEY_PASSWORD: ${{ secrets.NASMENU_KEY_PASSWORD }}
+          NASMENU_MAP_TILE_URL: ${{ secrets.NASMENU_MAP_TILE_URL }}
+          NASMENU_VERSION_NAME: ${{ steps.version.outputs.name }}
+          NASMENU_VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          gradle :app:bundleRelease :app:assembleRelease --console=plain
+          mkdir -p dist
+          cp app/build/outputs/bundle/release/*.aab "dist/nasmenu-${{ steps.version.outputs.name }}.aab"
+          cp app/build/outputs/apk/release/*.apk "dist/nasmenu-${{ steps.version.outputs.name }}.apk"
+          cp app/build/outputs/mapping/release/mapping.txt "dist/mapping-${{ steps.version.outputs.name }}.txt" || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nasmenu-${{ steps.version.outputs.name }}
+          path: dist/*
+
+      - name: Релиз GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-v${{ steps.version.outputs.name }}
+          name: НаСмену Android ${{ steps.version.outputs.name }} (${{ steps.version.outputs.code }})
+          draft: true
+          files: dist/*

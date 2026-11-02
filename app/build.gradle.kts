@@ -33,6 +33,12 @@ abstract class DecodeFonts : DefaultTask() {
     }
 }
 
+/** Значение из `-Pимя=…`, `gradle.properties` или переменной окружения; кавычки экранируются для BuildConfig. */
+fun buildSetting(property: String, env: String, default: String = ""): String =
+    (providers.gradleProperty(property).orNull ?: System.getenv(env))?.takeIf { it.isNotBlank() } ?: default
+
+fun quoted(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
 val decodeFonts = tasks.register<DecodeFonts>("decodeFonts") {
     source.set(layout.projectDirectory.dir("src/main/fonts"))
     outputDir.set(layout.buildDirectory.dir("generated/fonts/res"))
@@ -46,9 +52,16 @@ android {
         applicationId = "ru.nasmenu.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.0"
+        // В CI номер сборки задаёт релизный workflow (NASMENU_VERSION_CODE), он растёт с каждой выкладкой.
+        versionCode = buildSetting("nasmenu.versionCode", "NASMENU_VERSION_CODE", "2").toInt()
+        versionName = buildSetting("nasmenu.versionName", "NASMENU_VERSION_NAME", "1.0.0")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Плитки карты: шаблон URL с {z}/{x}/{y} (например, MapTiler с ключом). Пусто — плитки OpenStreetMap.
+        buildConfigField("String", "MAP_TILE_URL", quoted(buildSetting("nasmenu.mapTileUrl", "NASMENU_MAP_TILE_URL")))
+        buildConfigField(
+            "String", "MAP_ATTRIBUTION",
+            quoted(buildSetting("nasmenu.mapAttribution", "NASMENU_MAP_ATTRIBUTION", "© OpenStreetMap contributors")),
+        )
     }
 
     signingConfigs {

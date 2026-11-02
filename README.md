@@ -57,3 +57,8 @@ gradle :app:assembleRelease                # подпись из NASMENU_KEYSTOR
 
 В репозитории нет бинарных файлов: шрифт Martian Mono (SIL Open Font License 1.1, `app/src/main/fonts/OFL.txt`)
 и отладочный ключ подписи лежат в base64 и раскодируются при сборке.
+
+## Выпуск
+
+Подписанные AAB/APK собирает workflow «Android release» по тегу `android-v*`. Ключ подписи, плитки карты,
+карточка магазина и ответы для «Безопасности данных» — в [docs/RELEASE.md](docs/RELEASE.md).
