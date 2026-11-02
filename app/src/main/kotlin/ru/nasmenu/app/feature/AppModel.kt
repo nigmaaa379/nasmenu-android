@@ -190,7 +190,6 @@ class AppModel(
         this.me = me
     }
 
-    /** Тихо обновить профиль (штрафы, рейтинг, блокировка) — без смены экрана при ошибке сети. */
     /** Пользователь отложил оферту: лист не показывается сам до следующего запуска. */
     var offerPostponed by mutableStateOf(false)
 
@@ -206,6 +205,7 @@ class AppModel(
         return true
     }
 
+    /** Тихо обновить профиль (штрафы, рейтинг, блокировка) — без смены экрана при ошибке сети. */
     suspend fun refreshMe() {
         if (phase != Phase.Ready) return
         val current = quietly { api.me() } ?: return
