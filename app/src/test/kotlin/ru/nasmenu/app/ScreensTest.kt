@@ -80,7 +80,12 @@ class ScreensTest {
         runBlocking { app.start() }
         show(app)
         compose.onNodeWithText("Войти через Telegram", ignoreCase = true).assertIsDisplayed()
+        compose.onNodeWithText("Войти по почте", ignoreCase = true).assertIsDisplayed()
         snap("01_login")
+        compose.onNodeWithText("Войти по почте", ignoreCase = true).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Получить код", ignoreCase = true).assertIsDisplayed()
+        snap("01b_login_email")
     }
 
     @Test
@@ -112,6 +117,7 @@ class ScreensTest {
         tab("Заработок")
         snap("06_earnings")
         tab("Профиль")
+        compose.onAllNodesWithText("Способы входа", ignoreCase = true).onFirst().assertExists()
         snap("07_profile")
         tab("Админ")
         snap("08_admin")

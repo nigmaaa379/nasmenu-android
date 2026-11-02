@@ -59,7 +59,7 @@ import ru.nasmenu.core.model.Role as UserRole
 @Composable
 fun RegistrationScreen(app: AppModel) {
     val meta = app.meta ?: return
-    val model = remember { RegistrationModel(app.api, meta, app.now) }
+    val model = remember { RegistrationModel(app.api, meta, app.now, prefill = app.me?.prefill) }
     var showConsent by remember { mutableStateOf(false) }
     val worker = model.role == UserRole.WORKER
     val c = Theme.colors

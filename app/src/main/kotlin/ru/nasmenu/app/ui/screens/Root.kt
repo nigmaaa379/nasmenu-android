@@ -47,11 +47,11 @@ fun AppRoot(app: AppModel, env: AppEnvironment) {
         when (val phase = app.phase) {
             AppModel.Phase.Launching -> LaunchView()
             AppModel.Phase.SignedOut -> key(app.api) { LoginScreen(app, env) }
-            AppModel.Phase.Registration -> key(app.api, app.me?.telegramId) { RegistrationScreen(app) }
+            AppModel.Phase.Registration -> key(app.api, app.me?.userId) { RegistrationScreen(app) }
             AppModel.Phase.Ready -> {
                 val me = app.me
                 val meta = app.meta
-                if (me != null && meta != null) key(app.api, me.telegramId) { MainTabs(app, env) }
+                if (me != null && meta != null) key(app.api, me.userId) { MainTabs(app, env) }
             }
             is AppModel.Phase.Failed -> FailureView(app, env, phase.message)
         }
