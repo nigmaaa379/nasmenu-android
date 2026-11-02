@@ -38,6 +38,10 @@ import ru.nasmenu.core.model.EscrowStatus
 import ru.nasmenu.core.model.Funding
 import ru.nasmenu.core.model.FundingState
 import ru.nasmenu.core.model.FundingStatus
+import ru.nasmenu.core.model.Identity
+import ru.nasmenu.core.model.OAuthStart
+import ru.nasmenu.core.model.OtpChallenge
+import ru.nasmenu.core.model.OtpChannel
 import ru.nasmenu.core.model.LoginPoll
 import ru.nasmenu.core.model.LoginStart
 import ru.nasmenu.core.model.Me
@@ -128,10 +132,51 @@ class DemoApi(
         )
     }
 
-    override suspend fun pollLogin(id: String, secret: String): LoginPoll = op {
+    override suspend fun pollLogin(id: String, secret: String, code: String?): LoginPoll = op {
         signedIn = true
-        LoginPoll.Approved(SessionToken("demo", expiresAt = clock().plusSeconds(30 * 86_400L), telegramId = USER_ID))
+        LoginPoll.Approved(demoToken("telegram"))
     }
+
+    override suspend fun startOtp(channel: OtpChannel, destination: String): OtpChallenge = op { challenge(channel, destination) }
+
+    override suspend fun verifyOtp(id: String, code: String): SessionToken = op {
+        checkCode(code)
+        signedIn = true
+        demoToken("email")
+    }
+
+    override suspend fun startOAuth(provider: String): OAuthStart = op { throw unavailableInDemo() }
+
+    private fun demoToken(method: String) = SessionToken(
+        "demo", expiresAt = clock().plusSeconds(30 * 86_400L), refreshToken = "demo-refresh",
+        refreshExpiresAt = clock().plusSeconds(60 * 86_400L), userId = USER_ID, method = method,
+    )
+
+    private var otpChallenge: Pair<OtpChannel, String>? = null
+
+    private fun challenge(channel: OtpChannel, destination: String): OtpChallenge {
+        val issues = linkedMapOf<String, String>()
+        val normalized = when (channel) {
+            OtpChannel.PHONE -> Validation.phone(destination).collect(issues)
+            OtpChannel.EMAIL -> Validation.email(destination).collect(issues)
+        }
+        throwIfInvalid(issues)
+        otpChallenge = channel to normalized!!
+        return OtpChallenge(
+            id = "demo-otp-${channel.wire}", channel = channel.wire,
+            maskedDestination = if (channel == OtpChannel.PHONE) Format.phone(normalized) else normalized,
+            expiresAt = clock().plusSeconds(600), resendAfterS = 30, codeLength = 6,
+        )
+    }
+
+    /** В демо подходит любой код из шести цифр. */
+    private fun checkCode(code: String) {
+        if (code.length != 6 || code.any { it !in '0'..'9' }) {
+            throw error(400, "otp_invalid", "В демо-режиме подходит любой код из 6 цифр.")
+        }
+    }
+
+    private fun unavailableInDemo() = error(503, "method_unavailable", "В демо-режиме этот способ входа недоступен.")
 
     override suspend fun hasSession(): Boolean = lock.withLock { signedIn }
 
@@ -197,11 +242,45 @@ class DemoApi(
         me
     }
 
+    override suspend fun linkTelegram(): LoginStart = op { throw unavailableInDemo() }
+
+    override suspend fun linkOAuth(provider: String): OAuthStart = op { throw unavailableInDemo() }
+
+    override suspend fun linkOtp(channel: OtpChannel, destination: String): OtpChallenge = op {
+        requireSession()
+        challenge(channel, destination)
+    }
+
+    override suspend fun confirmLinkOtp(id: String, code: String): Identity = op {
+        requireSession()
+        checkCode(code)
+        val (channel, destination) = otpChallenge ?: throw error(404, "not_found", "Код не найден. Запросите новый.")
+        otpChallenge = null
+        if (me.identities.any { it.provider == channel.wire && it.display == destination }) {
+            throw error(409, "identity_exists", "Этот способ уже привязан к аккаунту.")
+        }
+        val identity = Identity(
+            id = (me.identities.maxOfOrNull { it.id } ?: 0) + 1, provider = channel.wire,
+            title = if (channel == OtpChannel.PHONE) "Телефон" else "Почта",
+            display = if (channel == OtpChannel.PHONE) Format.phone(destination) else destination, createdAt = clock(),
+        )
+        me = me.copy(identities = me.identities + identity)
+        identity
+    }
+
+    override suspend fun unlinkIdentity(id: Long) = op {
+        requireSession()
+        val identity = me.identities.firstOrNull { it.id == id } ?: throw error(404, "not_found", "Способ входа не найден.")
+        if (me.identities.size <= 1) throw error(409, "last_identity", "Это единственный способ входа — сначала добавьте другой.")
+        if (!identity.removable) throw error(409, "identity_locked", "Этот способ входа отвязать нельзя.")
+        me = me.copy(identities = me.identities - identity)
+    }
+
     override suspend fun deleteAccount() = op {
         requireSession()
         bookings.entries.removeAll { it.value.workerId == USER_ID }
         shifts.entries.removeAll { it.value.ownerId == USER_ID }
-        me = Me(USER_ID, isAdmin = true, registered = false, profile = null)
+        me = DemoStore.freshMe(USER_ID, clock())
         signedIn = false
     }
 

@@ -10,14 +10,26 @@ data class Meta(
     val rules: Rules,
     val consentText: String,
     val timezone: String,
-    val botUsername: String,
+    val botUsername: String = "",
     val escrow: EscrowRules = EscrowRules(),
     val disputeReasons: DisputeReasons = DisputeReasons(),
+    val auth: AuthSettings = AuthSettings(),
 ) {
     val cities: List<City> get() = regions.flatMap { it.cities }
     fun city(named: String): City? = cities.firstOrNull { it.name == named }
     fun regionOfCity(name: String): Region? = regions.firstOrNull { r -> r.cities.any { it.name == name } }
     fun category(code: String): ShiftCategory? = categories.firstOrNull { it.code == code }
+}
+
+/** Включённые на сервере способы входа и параметры кодов. Старый сервер — только Telegram. */
+@Serializable
+data class AuthSettings(
+    val methods: List<String> = listOf("telegram"),
+    val otpLength: Int = 6,
+    val otpResendS: Int = 60,
+) {
+    /** Способы, известные приложению, в порядке сервера. */
+    val available: List<AuthMethod> get() = methods.mapNotNull(AuthMethod::of).distinct()
 }
 
 @Serializable

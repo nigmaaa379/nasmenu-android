@@ -1,6 +1,7 @@
 package ru.nasmenu.app
 
 import android.app.Application
+import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -26,7 +27,7 @@ import ru.nasmenu.core.model.Role
 /** Состояние приложения переживает пересоздание экрана; клиент API и сессия — общие. */
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     val env = AppEnvironment(application)
-    val app: AppModel = AppModel(env.makeClient(), makeDemoApi = env::makeDemo)
+    val app: AppModel = AppModel(env.makeClient(), makeDemoApi = env::makeDemo, allowAnyOAuthHost = BuildConfig.DEBUG)
     private var started = false
 
     init {
@@ -45,6 +46,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 else -> app.start()
             }
         }
+    }
+
+    /** Возврат из браузера после Яндекс ID или VK ID. */
+    fun handleRedirect(intent: Intent?) {
+        val data = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString ?: return
+        viewModelScope.launch { app.handleAuthRedirect(data) }
     }
 }
 
@@ -65,6 +72,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
         // Запуск сразу в демо — только для отладочной сборки (скриншоты, ручные проверки), не для релиза.
         model.launch(if (BuildConfig.DEBUG) intent?.getStringExtra(DEMO_EXTRA) else null)
+        if (savedInstanceState == null) model.handleRedirect(intent)
         setContent {
             SmenaTheme {
                 CompositionLocalProvider(LocalAppScope provides model.viewModelScope) {
@@ -72,5 +80,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        model.handleRedirect(intent)
     }
 }

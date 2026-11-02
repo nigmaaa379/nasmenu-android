@@ -1,7 +1,5 @@
 package ru.nasmenu.app.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,7 +39,6 @@ import ru.nasmenu.app.ui.design.AsyncButton
 import ru.nasmenu.app.ui.design.ButtonKind
 import ru.nasmenu.app.ui.design.ContentMaxWidth
 import ru.nasmenu.app.ui.design.DashedDivider
-import ru.nasmenu.app.ui.design.Dial
 import ru.nasmenu.app.ui.design.DoubleRule
 import ru.nasmenu.app.ui.design.GroundAlert
 import ru.nasmenu.app.ui.design.LeaderRow
@@ -58,13 +55,17 @@ import ru.nasmenu.app.ui.design.semanticsHeading
 import ru.nasmenu.app.ui.theme.TextRole
 import ru.nasmenu.app.ui.theme.Theme
 import ru.nasmenu.core.domain.Format
-import ru.nasmenu.core.domain.SafeLinks
+import ru.nasmenu.core.model.AuthMethod
 import ru.nasmenu.core.model.LoginStart
+import ru.nasmenu.core.model.OtpChannel
 import java.time.Instant
 
 private val nbsp = Format.NBSP
 
-/** Вход через Telegram-бота: приложение получает ссылку, пользователь подтверждает вход в боте. */
+/**
+ * Вход: способы, которые включил сервер — Telegram-бот, код на почту или по SMS, Яндекс ID, VK ID.
+ * Аккаунт один: позже в профиле можно привязать остальные способы.
+ */
 @Composable
 fun LoginScreen(app: AppModel, env: AppEnvironment) {
     val scope = rememberCoroutineScope()
@@ -72,13 +73,10 @@ fun LoginScreen(app: AppModel, env: AppEnvironment) {
     val model = remember { LoginModel(app.api, scope, now = app.now) { app.didSignIn() } }
     var showServer by remember { mutableStateOf(false) }
     var showDemo by remember { mutableStateOf(false) }
+    var otpChannel: OtpChannel? by remember { mutableStateOf(null) }
     DisposableEffect(model) { onDispose { model.cancel() } }
 
-    /** Открыть бота в приложении Telegram, а если его нет — в браузере. Открываются только ссылки Telegram. */
-    fun open(start: LoginStart) {
-        val links = listOf(start.appLink, start.deepLink).filter(SafeLinks::isTelegramLink)
-        links.firstOrNull { Dial.open(context, Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
-    }
+    fun open(start: LoginStart) = openTelegram(context, start)
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).systemBarsPadding(),
@@ -96,28 +94,69 @@ fun LoginScreen(app: AppModel, env: AppEnvironment) {
                 }
             }
             Hero(app)
-            ExampleTicket()
-            when (val state = model.state) {
-                is LoginModel.State.Waiting -> WaitingTicket(state.login, app.meta?.botUsername, app.now, open = { open(state.login) },
-                    cancel = { model.cancel() })
+            val pending = app.pendingOAuth
+            when {
+                model.state is LoginModel.State.Waiting -> (model.state as LoginModel.State.Waiting).let { state ->
+                    WaitingTicket(state.login, app.meta?.botUsername, app.now, open = { open(state.login) }, cancel = { model.cancel() })
+                }
+                app.isFinishingOAuth -> FinishingTicket()
+                pending != null && !pending.linking -> BrowserTicket(pending.method.title,
+                    reopen = { openAuthPage(context, pending.start.authorizeUrl) }, cancel = { app.cancelOAuth() })
                 else -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val problem = when (state) {
+                    val problem = when (val state = model.state) {
                         LoginModel.State.Denied -> "Вход отклонён в боте. Если это были не вы — ничего делать не нужно."
                         LoginModel.State.Expired -> "Время на подтверждение вышло. Нажмите «Войти» ещё раз."
                         is LoginModel.State.Failed -> state.message
                         else -> null
                     }
                     if (problem != null) GroundAlert(problem, boxed = true)
-                    AsyncButton("Войти через Telegram", action = { model.start()?.let { open(it) } }, kind = ButtonKind.PAPER,
-                        icon = SIcons.telegram, modifier = Modifier.fillMaxWidth())
+                    val methods = app.authMethods
+                    if (methods.isEmpty()) GroundAlert("Вход временно недоступен. Попробуйте позже.", boxed = true)
+                    methods.forEach { method ->
+                        when {
+                            method == AuthMethod.TELEGRAM -> AsyncButton(method.signInLabel(), action = { model.start()?.let { open(it) } },
+                                kind = ButtonKind.PAPER, icon = method.icon(), modifier = Modifier.fillMaxWidth())
+                            method.isOAuth -> AsyncButton(method.signInLabel(),
+                                action = { app.beginOAuth(method)?.let { url -> openAuthPage(context, url) } },
+                                kind = ButtonKind.PAPER, icon = method.icon(), modifier = Modifier.fillMaxWidth())
+                            method.otpChannel != null -> SmenaButton(method.signInLabel(), onClick = { otpChannel = method.otpChannel },
+                                kind = ButtonKind.PAPER, icon = method.icon(), modifier = Modifier.fillMaxWidth())
+                        }
+                    }
                     SmenaButton("Посмотреть демо", onClick = { showDemo = true }, kind = ButtonKind.GHOST, modifier = Modifier.fillMaxWidth())
                 }
             }
-            SText("Для исполнителей бесплатно. Нужен только Telegram.", TextRole.CAPTION, color = Theme.colors.onGroundDim)
+            SText("Для исполнителей бесплатно. Аккаунт один — входите любым удобным способом.", TextRole.CAPTION,
+                color = Theme.colors.onGroundDim)
+            ExampleTicket()
         }
     }
     if (showDemo) DemoRolePicker(app) { showDemo = false }
     if (showServer) ServerSettingsSheet(app, env) { showServer = false }
+    otpChannel?.let { channel -> OtpSheet(app, channel) { otpChannel = null } }
+}
+
+/** Вход в браузере (Яндекс ID, VK ID): ждём возврата в приложение. */
+@Composable
+private fun BrowserTicket(title: String, reopen: () -> Unit, cancel: () -> Unit) {
+    ReceiptCard {
+        ReceiptTitle("Вход через $title")
+        SText("Подтвердите вход на странице $title — приложение откроется само.", TextRole.BODY, color = Theme.colors.ink)
+        DoubleRule()
+        SmenaButton("Открыть страницу входа", onClick = reopen, kind = ButtonKind.INK, icon = SIcons.key, modifier = Modifier.fillMaxWidth())
+        SmenaButton("Отмена", onClick = cancel, kind = ButtonKind.OUTLINE, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun FinishingTicket() {
+    ReceiptCard {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.semantics(mergeDescendants = true) {}) {
+            CircularProgressIndicator(color = Theme.colors.ink, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+            SText("Входим…", TextRole.CALLOUT, color = Theme.colors.inkSoft)
+        }
+    }
 }
 
 @Composable
@@ -135,7 +174,14 @@ private fun Hero(app: AppModel) {
 
 /** Ожидание подтверждения в боте — чек с обратным отсчётом. */
 @Composable
-private fun WaitingTicket(start: LoginStart, botUsername: String?, now: () -> Instant, open: () -> Unit, cancel: () -> Unit) {
+internal fun WaitingTicket(
+    start: LoginStart,
+    botUsername: String?,
+    now: () -> Instant,
+    open: () -> Unit,
+    cancel: () -> Unit,
+    linking: Boolean = false,
+) {
     var tick by remember { mutableStateOf(now()) }
     LaunchedEffect(start.id) {
         while (true) {
@@ -144,9 +190,10 @@ private fun WaitingTicket(start: LoginStart, botUsername: String?, now: () -> In
         }
     }
     ReceiptCard {
-        ReceiptTitle("Вход через Telegram")
-        SText("Откройте бота${botUsername?.let { " @$it" } ?: ""} и нажмите «Подтвердить вход». Приложение войдёт само.", TextRole.BODY,
-            color = Theme.colors.ink)
+        ReceiptTitle(if (linking) "Привязка Telegram" else "Вход через Telegram")
+        val bot = botUsername?.takeIf { it.isNotEmpty() }?.let { " @$it" } ?: ""
+        SText(if (linking) "Откройте бота$bot и подтвердите привязку. Приложение увидит это само."
+            else "Откройте бота$bot и нажмите «Подтвердить вход». Приложение войдёт само.", TextRole.BODY, color = Theme.colors.ink)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.semantics(mergeDescendants = true) {}) {
             CircularProgressIndicator(color = Theme.colors.ink, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))

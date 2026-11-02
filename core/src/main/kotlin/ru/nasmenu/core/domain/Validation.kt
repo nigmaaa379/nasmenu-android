@@ -49,6 +49,17 @@ object Validation {
         return Checked.Ok(inn)
     }
 
+    private val emailPattern = Regex("^[^@\\s]{1,64}@[^@\\s.]+(\\.[^@\\s.]+)*\\.[^@\\s.]{2,}$")
+
+    /** Почта для входа по коду: без пробелов, в нижнем регистре, как нормализует сервер. */
+    fun email(raw: String): Checked<String> {
+        val value = raw.trim().lowercase()
+        if (value.length > 254 || !emailPattern.matches(value)) {
+            return Checked.Bad(FieldIssue("destination", "Проверьте адрес почты, например name@yandex.ru."))
+        }
+        return Checked.Ok(value)
+    }
+
     fun phone(raw: String): Checked<String> {
         var digits = raw.filter { it in '0'..'9' }
         digits = when {

@@ -2,6 +2,11 @@ package ru.nasmenu.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,6 +46,9 @@ import ru.nasmenu.app.ui.theme.TextRole
 import ru.nasmenu.app.ui.theme.Theme
 import ru.nasmenu.core.domain.Format
 import ru.nasmenu.core.domain.StatusTone
+import ru.nasmenu.core.model.AuthMethod
+import ru.nasmenu.core.model.Identity
+import ru.nasmenu.core.model.OtpChannel
 import ru.nasmenu.core.model.Profile
 import ru.nasmenu.core.model.ProfileUpdate
 
@@ -56,6 +64,7 @@ fun ProfileScreen(app: AppModel, env: AppEnvironment) {
             item { InfoNote("Демо-режим: данные выдуманные и не уходят на сервер.", icon = SIcons.demo, tone = StatusTone.ACCENT) }
         }
         item { ProfileReceipt(profile, app.me?.telegramId) }
+        item { SignInMethods(app) }
         item { Settings(app, profile) }
         item {
             PaperCard {
@@ -116,11 +125,71 @@ private fun Settings(app: AppModel, profile: Profile) {
             }) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     SText("Новые смены в моём городе", TextRole.CALLOUT, color = Theme.colors.ink)
-                    SText("Бот пришлёт сообщение в Telegram", TextRole.CAPTION, color = Theme.colors.inkSoft)
+                    SText(if (app.me?.telegramId != null) "Бот пришлёт сообщение в Telegram"
+                        else "Нужен Telegram — привяжите его в «Способах входа»", TextRole.CAPTION, color = Theme.colors.inkSoft)
                 }
             }
         }
     }
+}
+
+/** Способы входа аккаунта: список с отвязкой и кнопки, чтобы добавить остальные включённые на сервере. */
+@Composable
+private fun SignInMethods(app: AppModel) {
+    val me = app.me ?: return
+    val context = LocalContext.current
+    val appScope = LocalAppScope.current
+    var unlinking: Identity? by remember { mutableStateOf(null) }
+    var otpChannel: OtpChannel? by remember { mutableStateOf(null) }
+    var linkTelegram by remember { mutableStateOf(false) }
+    val c = Theme.colors
+    PaperCard {
+        CardSectionTitle("Способы входа")
+        me.identities.forEach { identity ->
+            val method = AuthMethod.of(identity.provider)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(method?.icon() ?: SIcons.key, contentDescription = null, tint = c.ink, modifier = Modifier.size(20.dp))
+                Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    SText(identity.title.ifEmpty { method?.title ?: identity.provider }, TextRole.CALLOUT, color = c.ink)
+                    if (identity.display.isNotEmpty()) SText(identity.display, TextRole.CAPTION, color = c.inkSoft)
+                }
+                if (identity.removable && me.identities.size > 1) {
+                    SmenaButton("Отвязать", onClick = { unlinking = identity }, kind = ButtonKind.OUTLINE, compact = true)
+                }
+            }
+        }
+        val missing = app.authMethods.filter { !me.hasIdentity(it.wire) }
+        if (missing.isNotEmpty()) {
+            DashedDivider()
+            SText("Добавьте запасной способ — войдёте, даже если потеряете доступ к одному из них.", TextRole.CAPTION, color = c.inkSoft)
+            missing.forEach { method ->
+                val label = method.linkLabel()
+                when {
+                    method == AuthMethod.TELEGRAM -> SmenaButton(label, onClick = { linkTelegram = true }, kind = ButtonKind.OUTLINE,
+                        compact = true, icon = method.icon())
+                    method.isOAuth -> AsyncButton(label, action = {
+                        app.beginOAuth(method, linking = true)?.let { url -> openAuthPage(context, url) }
+                    }, kind = ButtonKind.OUTLINE, compact = true, icon = method.icon())
+                    method.otpChannel != null -> SmenaButton(label, onClick = { otpChannel = method.otpChannel }, kind = ButtonKind.OUTLINE,
+                        compact = true, icon = method.icon())
+                }
+            }
+        }
+        app.pendingOAuth?.takeIf { it.linking }?.let { pending ->
+            InfoNote("Подтвердите привязку на странице ${pending.method.title} — приложение откроется само.", icon = SIcons.key)
+        }
+    }
+    unlinking?.let { identity ->
+        ConfirmDialog(
+            "Отвязать ${identity.title.ifEmpty { identity.provider }}?",
+            "Входить этим способом больше не получится. Аккаунт, анкета и смены останутся.",
+            "Отвязать", "Отмена",
+            onConfirm = { appScope.launch { app.unlink(identity) } },
+            onDismiss = { unlinking = null },
+        )
+    }
+    otpChannel?.let { channel -> OtpSheet(app, channel, linking = true) { otpChannel = null } }
+    if (linkTelegram) TelegramLinkSheet(app) { linkTelegram = false }
 }
 
 /** Документы на сайте сервера: те же ссылки указаны в карточках App Store, Google Play и RuStore. */
