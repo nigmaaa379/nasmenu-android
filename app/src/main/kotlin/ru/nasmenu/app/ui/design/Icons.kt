@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Eco
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.EventBusy
@@ -37,6 +38,8 @@ import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MyLocation
@@ -91,6 +94,9 @@ object SIcons {
     val finish = Icons.Filled.SportsScore
     val flag = Icons.Filled.Flag
     val phone = Icons.Filled.Phone
+    val mail = Icons.Filled.Email
+    val key = Icons.Filled.Key
+    val link = Icons.Filled.Link
     val close = Icons.Filled.Close
     val verified = Icons.Filled.Verified
     val noShow = Icons.Filled.PersonOff

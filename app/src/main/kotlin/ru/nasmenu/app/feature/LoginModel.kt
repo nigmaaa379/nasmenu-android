@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import ru.nasmenu.core.domain.SafeLinks
+import ru.nasmenu.core.model.Identity
 import ru.nasmenu.core.model.LoginPoll
 import ru.nasmenu.core.model.LoginStart
 import ru.nasmenu.core.net.ApiError
@@ -17,12 +18,17 @@ import ru.nasmenu.core.net.userMessage
 import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
 
-/** Вход через Telegram-бота: создаём вход, открываем бота, опрашиваем сервер до подтверждения. */
+/**
+ * Вход через Telegram-бота: создаём вход, открываем бота, опрашиваем сервер до подтверждения.
+ * Та же схема привязывает Telegram к уже открытому аккаунту: [begin] = `api::linkTelegram`, итог — [onLinked].
+ */
 class LoginModel(
     private val api: SmenaApi,
     private val scope: CoroutineScope,
     private val pollIntervalMs: Long = 2_000,
     private val now: () -> Instant = Instant::now,
+    private val begin: suspend () -> LoginStart = { api.startLogin() },
+    private val onLinked: suspend (Identity) -> Unit = {},
     private val onApproved: suspend () -> Unit,
 ) {
     sealed interface State {
@@ -49,7 +55,7 @@ class LoginModel(
         cancel()
         state = State.Starting
         val login = try {
-            attempt({ api.startLogin() }) { state = State.Failed(it.userMessage) } ?: return null
+            attempt({ begin() }) { state = State.Failed(it.userMessage) } ?: return null
         } catch (e: CancellationException) {
             state = State.Idle
             throw e
@@ -82,11 +88,17 @@ class LoginModel(
                 return
             }
             try {
-                when (api.pollLogin(login.id, login.secret)) {
+                when (val result = api.pollLogin(login.id, login.secret)) {
                     is LoginPoll.Approved -> {
                         state = State.Idle
                         pollJob = null
                         onApproved()
+                        return
+                    }
+                    is LoginPoll.Linked -> {
+                        state = State.Idle
+                        pollJob = null
+                        onLinked(result.identity)
                         return
                     }
                     LoginPoll.Pending -> transportFailures = 0

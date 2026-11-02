@@ -3,7 +3,13 @@ package ru.nasmenu.app.feature
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import ru.nasmenu.core.domain.AuthRedirect
+import ru.nasmenu.core.domain.SafeLinks
+import ru.nasmenu.core.model.AuthMethod
+import ru.nasmenu.core.model.Identity
+import ru.nasmenu.core.model.LoginPoll
 import ru.nasmenu.core.model.Me
+import ru.nasmenu.core.model.OAuthStart
 import ru.nasmenu.core.model.Meta
 import ru.nasmenu.core.model.Profile
 import ru.nasmenu.core.model.ProfileUpdate
@@ -20,7 +26,12 @@ class AppModel(
     api: SmenaApi,
     val now: () -> Instant = Instant::now,
     private val makeDemoApi: (Role?) -> SmenaApi,
+    /** Отладочная сборка: страница входа провайдера может быть на тестовом сервере. */
+    private val allowAnyOAuthHost: Boolean = false,
 ) {
+    /** Вход через браузер (Яндекс ID, VK ID), который ждёт возврата `nasmenu://auth`. */
+    data class PendingOAuth(val method: AuthMethod, val start: OAuthStart, val linking: Boolean)
+
     sealed interface Phase {
         data object Launching : Phase
         data object SignedOut : Phase
@@ -43,9 +54,20 @@ class AppModel(
 
     private var liveApi: SmenaApi = api
 
+    var pendingOAuth: PendingOAuth? by mutableStateOf(null)
+        private set
+    /** Идёт обмен кода после возврата из браузера. */
+    var isFinishingOAuth by mutableStateOf(false)
+        private set
+
     val profile: Profile? get() = me?.profile
     val role: Role? get() = profile?.role
     val rules: Rules get() = meta?.rules ?: Rules()
+
+    /** Способы входа, которые сервер включил и которые есть в Android-приложении (Apple — только iOS). */
+    val authMethods: List<AuthMethod>
+        get() = (meta?.auth?.available ?: listOf(AuthMethod.TELEGRAM))
+            .filter { it != AuthMethod.APPLE && (it != AuthMethod.TELEGRAM || !meta?.botUsername.isNullOrEmpty()) }
 
     /** Запуск: справочники, затем проверка сохранённой сессии. */
     suspend fun start() {
@@ -80,8 +102,77 @@ class AppModel(
         }
     }
 
-    /** Вход подтверждён в боте. */
+    /** Вход подтверждён (бот, код, Яндекс ID, VK ID). */
     suspend fun didSignIn() = loadMe()
+
+    /**
+     * Начать вход или привязку через Яндекс ID / VK ID. Возвращает адрес страницы провайдера,
+     * которую нужно открыть в браузере; `null` — ошибка уже показана уведомлением.
+     */
+    suspend fun beginOAuth(method: AuthMethod, linking: Boolean = false): String? {
+        if (!method.isOAuth) return null
+        val start = attempt({ if (linking) api.linkOAuth(method.wire) else api.startOAuth(method.wire) }) {
+            notice = Notice.error(it)
+        } ?: return null
+        if (!SafeLinks.isOAuthUrl(start.authorizeUrl, allowAnyHost = allowAnyOAuthHost)) {
+            notice = Notice("Сервер вернул некорректную ссылку для входа. Проверьте адрес сервера.", Notice.Style.ERROR)
+            return null
+        }
+        pendingOAuth = PendingOAuth(method, start, linking)
+        return start.authorizeUrl
+    }
+
+    fun cancelOAuth() {
+        pendingOAuth = null
+    }
+
+    /** Возврат из браузера: `nasmenu://auth?login=…&code=…`. Чужие и устаревшие возвраты игнорируются. */
+    suspend fun handleAuthRedirect(raw: String?) {
+        val redirect = AuthRedirect.parse(raw) ?: return
+        val pending = pendingOAuth
+        if (pending == null || pending.start.id != redirect.loginId) {
+            notice = Notice("Вход устарел — начните заново.", Notice.Style.INFO)
+            return
+        }
+        pendingOAuth = null
+        val title = pending.method.title
+        if (redirect.code == null) {
+            notice = when (redirect.error) {
+                "cancelled" -> Notice("Вход через $title отменён.", Notice.Style.INFO)
+                "expired" -> Notice("Время на вход вышло — попробуйте ещё раз.", Notice.Style.INFO)
+                else -> Notice("Не удалось войти через $title. Попробуйте ещё раз или выберите другой способ.", Notice.Style.ERROR)
+            }
+            return
+        }
+        isFinishingOAuth = true
+        try {
+            when (val result = attempt({ api.pollLogin(pending.start.id, pending.start.secret, redirect.code) }) {
+                notice = Notice.error(it)
+            }) {
+                is LoginPoll.Approved -> didSignIn()
+                is LoginPoll.Linked -> didLink(result.identity)
+                LoginPoll.Pending -> notice = Notice("Вход не завершён — попробуйте ещё раз.", Notice.Style.INFO)
+                null -> Unit
+            }
+        } finally {
+            isFinishingOAuth = false
+        }
+    }
+
+    /** Новый способ входа привязан: обновить профиль и сообщить. */
+    suspend fun didLink(identity: Identity) {
+        quietly { api.me() }?.let { me = it }
+        val title = identity.title.ifEmpty { AuthMethod.of(identity.provider)?.title ?: identity.provider }
+        notice = Notice("$title привязан — теперь можно входить и так.")
+    }
+
+    /** Отвязать способ входа. */
+    suspend fun unlink(identity: Identity): Boolean {
+        attempt({ api.unlinkIdentity(identity.id) }) { notice = Notice.error(it) } ?: return false
+        quietly { api.me() }?.let { me = it }
+        notice = Notice("${identity.title.ifEmpty { identity.provider }} отвязан.", Notice.Style.INFO)
+        return true
+    }
 
     fun didRegister(me: Me) {
         this.me = me
@@ -116,6 +207,7 @@ class AppModel(
     suspend fun signOut() {
         api.logout()
         me = null
+        pendingOAuth = null
         if (isDemo) {
             api = liveApi
             isDemo = false
@@ -151,6 +243,7 @@ class AppModel(
         this.api = api
         isDemo = false
         me = null
+        pendingOAuth = null
         meta = null
         start()
     }
