@@ -345,6 +345,65 @@ class SmenaClient(
         send("POST", "/admin/topups/$id/confirm", body = buildJsonObject { if (bankRef.isNotBlank()) put("bank_ref", bankRef.trim()) },
             ser = Topup.serializer())
 
+    // Уведомления и поддержка
+
+    override suspend fun registerDevice(token: String, environment: String, appVersion: String): PushDevice =
+        send("POST", "/devices", body = buildJsonObject {
+            put("platform", "android")
+            put("token", token)
+            put("environment", environment)
+            if (appVersion.isNotBlank()) put("app_version", appVersion.take(40))
+        }, ser = PushDevice.serializer())
+
+    override suspend fun unregisterDevice(token: String) {
+        raw("DELETE", "/devices/${pathEncoded(token)}", reportsUnauthorized = false)
+    }
+
+    override suspend fun supportTickets(offset: Int, limit: Int): SupportTickets {
+        val root = parse(raw("GET", "/support/tickets", query = listOf("offset" to offset.toString(), "limit" to limit.toString())))
+        val items = decodeElement(root["data"], ListSerializer(SupportTicket.serializer()))
+        val meta = root["meta"]?.let { decodeElement(it, SupportListMeta.serializer()) }
+        return SupportTickets(items, meta?.hasMore ?: false, meta?.unread ?: items.count { it.unread })
+    }
+
+    override suspend fun supportTicket(id: Int): SupportTicket = send("GET", "/support/tickets/$id", ser = SupportTicket.serializer())
+
+    override suspend fun createSupportTicket(topic: String, message: String, subject: String, bookingId: Int?): SupportTicket =
+        send("POST", "/support/tickets", body = buildJsonObject {
+            put("topic", topic)
+            put("message", message)
+            if (subject.isNotBlank()) put("subject", subject.trim())
+            if (bookingId != null) put("booking_id", bookingId)
+        }, ser = SupportTicket.serializer())
+
+    override suspend fun replySupport(id: Int, message: String): SupportTicket =
+        send("POST", "/support/tickets/$id/messages", body = buildJsonObject { put("message", message) }, ser = SupportTicket.serializer())
+
+    override suspend fun closeSupportTicket(id: Int): SupportTicket =
+        send("POST", "/support/tickets/$id/close", ser = SupportTicket.serializer())
+
+    override suspend fun adminSupport(status: SupportStatus?): AdminSupportList {
+        val root = parse(raw("GET", "/admin/support", query = listOf("status" to (status?.wire ?: "all"))))
+        val items = (root["data"] as? kotlinx.serialization.json.JsonArray).orEmpty().map { adminTicket(it.jsonObject) }
+        val meta = root["meta"]?.let { decodeElement(it, ListMeta.serializer()) }
+        return AdminSupportList(items, meta?.open ?: items.count { it.ticket.status == SupportStatus.OPEN })
+    }
+
+    override suspend fun adminSupportTicket(id: Int): AdminSupportTicket = adminTicket(parse(raw("GET", "/admin/support/$id")))
+
+    override suspend fun adminReplySupport(id: Int, message: String): AdminSupportTicket =
+        adminTicket(parse(raw("POST", "/admin/support/$id/reply", body = buildJsonObject { put("message", message) })))
+
+    override suspend fun adminCloseSupport(id: Int): AdminSupportTicket = adminTicket(parse(raw("POST", "/admin/support/$id/close")))
+
+    /** Ответ с конвертом `data` или сам объект обращения. */
+    private fun adminTicket(root: JsonObject): AdminSupportTicket {
+        val obj = (root["data"] as? JsonObject) ?: root
+        val ticket = decodeElement(obj, SupportTicket.serializer())
+        val user = obj["user"]?.let { decodeElement(it, SupportUser.serializer()) } ?: SupportUser(0)
+        return AdminSupportTicket(ticket, user)
+    }
+
     private fun adminDispute(obj: JsonObject): AdminDispute {
         val dispute = decodeElement(obj, Dispute.serializer())
         val parts = decodeElement(obj, AdminDisputeParts.serializer())
@@ -482,6 +541,9 @@ class SmenaClient(
 
     companion object {
         /** Экранирует идентификатор для пути (ID входа приходит с сервера, но доверять ему вслепую не стоит). */
+        /** Токен устройства в пути: двоеточия и прочие символы FCM — в процентной записи. */
+        fun pathEncoded(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
         fun segment(value: String): String = value.filter { it.isLetterOrDigit() && it.code < 128 || it == '-' || it == '_' }
 
         fun serverError(response: HttpResponse): ApiError.Server {
@@ -516,3 +578,6 @@ private class CancellationWire(
 
 @Serializable
 private class DocumentsListMeta(val hasMore: Boolean = false, val awaiting: Int = 0)
+
+@Serializable
+private class SupportListMeta(val hasMore: Boolean = false, val unread: Int = 0)
