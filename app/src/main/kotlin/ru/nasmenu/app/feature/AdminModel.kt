@@ -100,7 +100,7 @@ class AdminModel(private val api: SmenaApi) {
         disputes.removeAll { it.id == dispute.id }
         notice = Notice(resolved.dispute.summary(resolved.shift.pay) + ".")
         refreshStats()
-        runCatching { api.pendingPayouts() }.getOrNull()?.let { payouts = it }
+        quietly { api.pendingPayouts() }?.let { payouts = it }
         return true
     }
 
@@ -114,7 +114,7 @@ class AdminModel(private val api: SmenaApi) {
     )
 
     private suspend fun refreshStats() {
-        runCatching { api.adminStats() }.getOrNull()?.let { stats = it }
+        quietly { api.adminStats() }?.let { stats = it }
     }
 
     private suspend fun <T> perform(key: String, operation: suspend () -> T): T? {

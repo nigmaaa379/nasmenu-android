@@ -20,6 +20,9 @@ class SecureTokenStore(private val context: Context, private val host: String) :
 
     @Volatile private var cached: SharedPreferences? = null
 
+    /** Последний сохранённый токен — на случай, если запись в хранилище не удалась. */
+    @Volatile private var memory: SessionToken? = null
+
     private fun prefs(): SharedPreferences = cached ?: synchronized(this) {
         cached ?: open().also { cached = it }
     }
@@ -44,17 +47,39 @@ class SecureTokenStore(private val context: Context, private val host: String) :
     }
 
     override suspend fun load(): SessionToken? = withContext(Dispatchers.IO) {
-        val raw = runCatching { prefs().getString(key, null) }.getOrNull() ?: return@withContext null
-        runCatching { SmenaJson.json.decodeFromString(SessionToken.serializer(), raw) }.getOrNull()
+        val raw = try {
+            prefs().getString(key, null)
+        } catch (e: Exception) {
+            null
+        } ?: return@withContext memory
+        try {
+            SmenaJson.json.decodeFromString(SessionToken.serializer(), raw)
+        } catch (e: Exception) {
+            null
+        }
     }
 
+    /**
+     * Сохранить токен. Если Keystore/хранилище недоступно, вход всё равно завершается — токен живёт
+     * до перезапуска приложения в памяти, а не роняет экран входа исключением.
+     */
     override suspend fun save(token: SessionToken) = withContext(Dispatchers.IO) {
-        prefs().edit().putString(key, SmenaJson.json.encodeToString(SessionToken.serializer(), token)).commit()
+        memory = token
+        try {
+            prefs().edit().putString(key, SmenaJson.json.encodeToString(SessionToken.serializer(), token)).commit()
+        } catch (e: Exception) {
+            android.util.Log.w("SecureTokenStore", "Не удалось сохранить токен в зашифрованное хранилище", e)
+        }
         Unit
     }
 
     override suspend fun clear() = withContext(Dispatchers.IO) {
-        runCatching { prefs().edit().remove(key).commit() }
+        memory = null
+        try {
+            prefs().edit().remove(key).commit()
+        } catch (e: Exception) {
+            android.util.Log.w("SecureTokenStore", "Не удалось удалить токен из хранилища", e)
+        }
         Unit
     }
 }
