@@ -9,6 +9,7 @@ import ru.nasmenu.core.domain.SbpDraft
 import ru.nasmenu.core.domain.WalletText
 import ru.nasmenu.core.model.MethodStatus
 import ru.nasmenu.core.model.PaymentMethod
+import ru.nasmenu.core.model.Payout
 import ru.nasmenu.core.model.Topup
 import ru.nasmenu.core.model.TopupStatus
 import ru.nasmenu.core.model.Wallet
@@ -65,12 +66,16 @@ class WalletModel(
 
     val hasPendingMethods: Boolean get() = wallet?.methods?.any { it.status == MethodStatus.PENDING } == true
 
+    /** Исполнитель: выплаты, которые можно забрать сразу («Получить сейчас»), не дожидаясь обычного срока. */
+    val instantPayouts = mutableStateListOf<Payout>()
+
     suspend fun load() {
         isLoading = true
         errorMessage = null
         try {
             val loaded = attempt({ api.wallet() }) { errorMessage = it.userMessage } ?: return
             apply(loaded)
+            if (loaded.isWorker) loadInstant()
         } finally {
             isLoading = false
         }
@@ -83,6 +88,26 @@ class WalletModel(
         // Сервер отдаёт до 20 последних операций; полная история — постранично.
         hasMore = loaded.transactions.size >= FIRST_PAGE
         openedTopup = openedTopup?.let { opened -> loaded.topups.firstOrNull { it.id == opened.id } ?: opened }
+    }
+
+    /** Выплаты для «Получить сейчас»; старый сервер их не помечает — список останется пустым. */
+    private suspend fun loadInstant() {
+        val earnings = attempt({ api.earnings() }) {} ?: return
+        instantPayouts.clear()
+        instantPayouts.addAll(earnings.recent.filter { it.canInstant })
+    }
+
+    /** «Получить сейчас»: выплата уходит сразу, удержание — 1 % (у «Надёжных» — бесплатно). */
+    suspend fun takeNow(payout: Payout) {
+        val result = attempt({ api.instantPayout(payout.id) }) { notice = Notice.error(it) } ?: return
+        notice = when {
+            result.status == ru.nasmenu.core.model.PayoutStatus.PAID ->
+                Notice("Выплата отправлена: ${ru.nasmenu.core.domain.Format.money(result.net)}" +
+                    (if (result.instantFee > 0) " (удержано ${ru.nasmenu.core.domain.Format.money(result.instantFee)})." else "."))
+            result.error != null -> Notice(result.error ?: "", Notice.Style.ERROR)
+            else -> Notice("Выплата уйдёт в ближайшие минуты.", Notice.Style.INFO)
+        }
+        load()
     }
 
     suspend fun loadMore() {

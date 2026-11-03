@@ -1,5 +1,8 @@
 package ru.nasmenu.app.feature
 
+import ru.nasmenu.core.domain.Pricing
+import ru.nasmenu.core.model.PriceBreakdown
+import ru.nasmenu.core.model.Subscription
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -86,6 +89,8 @@ class ShiftFormModel(
     val meta: Meta,
     city: String,
     private val now: () -> Instant = Instant::now,
+    /** Тариф компании из профиля: ставки комиссии и опций. */
+    val tariff: Subscription? = null,
 ) {
     var title by mutableStateOf("")
     var category by mutableStateOf(meta.categories.firstOrNull()?.code ?: "")
@@ -106,6 +111,14 @@ class ShiftFormModel(
     var pay by mutableStateOf(2500)
     var slots by mutableStateOf(1)
     var description by mutableStateOf("")
+    /** Гарантия выхода: замена или возврат денег, если исполнитель не пришёл. */
+    var guarantee by mutableStateOf(false)
+    /** «Срочно»: смена поднята в ленте и разослана сразу. */
+    var urgent by mutableStateOf(false)
+    /** Страховка от несчастного случая для каждого исполнителя. */
+    var insurance by mutableStateOf(false)
+    /** Только своей команде — по ставке команды. */
+    var teamOnly by mutableStateOf(false)
     var showIssues by mutableStateOf(false)
         private set
     var isSubmitting by mutableStateOf(false)
@@ -124,9 +137,21 @@ class ShiftFormModel(
         endsAt = tomorrow.plusHours(17).toInstant()
     }
 
+    /** Тарифы и опции включены на сервере (иначе — одна комиссия `escrow.fee_pct`). */
+    val tariffsEnabled: Boolean get() = meta.pricing.enabled
+    val rates: Pricing.Rates
+        get() = if (tariffsEnabled) Pricing.rates(meta.pricing, tariff) else Pricing.flat(meta.escrow.feePct)
+    /** На тарифе «Сеть» гарантия входит в тариф. */
+    val guaranteeIncluded: Boolean get() = tariffsEnabled && rates.guaranteeIncluded
+    /** Цена смены: выплаты, комиссия по ставке новой пары (или команды), опции, НДС. */
+    val breakdown: PriceBreakdown
+        get() = Pricing.quote(pay, slots, guarantee || guaranteeIncluded, urgent, insurance, teamOnly, rates)
+
     val draft: ShiftDraft
         get() = ShiftDraft(title = title, category = category, city = city, address = address, lat = lat, lon = lon,
-            startsAt = startsAt, endsAt = endsAt, pay = pay, slots = slots, description = description)
+            startsAt = startsAt, endsAt = endsAt, pay = pay, slots = slots, description = description,
+            guarantee = tariffsEnabled && (guarantee || guaranteeIncluded), urgent = tariffsEnabled && urgent,
+            insurance = tariffsEnabled && insurance, audience = if (teamOnly) "team" else "all")
 
     val issues: Map<String, String> get() = if (showIssues) draft.issues(meta, now()) else emptyMap()
 
@@ -137,6 +162,7 @@ class ShiftFormModel(
     /** Сколько внести за смену: оплата × места + комиссия сервиса. */
     val prepaymentTotal: Int
         get() {
+            if (tariffsEnabled) return breakdown.total
             val amount = pay * slots
             return amount + (amount * meta.escrow.feePct / 100.0).roundToInt()
         }
