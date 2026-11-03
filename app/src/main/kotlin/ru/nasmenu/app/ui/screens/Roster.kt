@@ -220,6 +220,7 @@ private fun RosterEntryCard(
             }
             StatusBadge(entry.status, roster = true)
         }
+        if (worker.level == ru.nasmenu.core.model.LevelCode.RELIABLE) StatusBadge("Надёжный", StatusTone.POSITIVE)
         if (entry.checkinAt != null || entry.checkoutAt != null) {
             TickRow("Пришёл", entry.checkinAt?.let(Format::time), done = entry.checkinAt != null)
             TickRow("Ушёл", entry.checkoutAt?.let(Format::time), done = entry.checkoutAt != null)
@@ -247,6 +248,8 @@ private fun RosterEntryCard(
             if (Dial.uri(worker.phone) != null) {
                 SmenaButton(Format.phone(worker.phone), onClick = { Dial.call(context, worker.phone) }, kind = ButtonKind.OUTLINE, compact = true,
                     icon = SIcons.phone, enabled = !isBusy)
+            } else if (worker.phoneHidden) {
+                SText(ru.nasmenu.core.domain.BusinessText.CONTACTS_HIDDEN, TextRole.CAPTION, color = Theme.colors.inkSoft)
             }
         }
     }
@@ -261,6 +264,14 @@ private fun FundingCard(model: RosterModel) {
         ReceiptTitle("Оплата смены")
         LeaderRow("Статус") { StatusBadge(funding.status.title, funding.status.tone) }
         LeaderRow("Расчёт", EscrowText.fundingBreakdown(funding, shift), icon = SIcons.ruble)
+        funding.breakdown?.takeIf { it.fee > 0 }?.let { b ->
+            LeaderRow("Комиссия ${ru.nasmenu.core.domain.BusinessText.percent(b.commissionPct)}", Format.money(b.commission))
+            if (b.guarantee > 0) LeaderRow("Гарантия выхода", Format.money(b.guarantee), icon = SIcons.shield)
+            if (b.urgent > 0) LeaderRow("Срочно", Format.money(b.urgent), icon = SIcons.speed)
+            if (b.insurance > 0) LeaderRow("Страховка", Format.money(b.insurance), icon = SIcons.verified)
+            if (b.vat > 0) LeaderRow("НДС", Format.money(b.vat))
+        }
+        funding.feeCharged?.let { LeaderRow("Услуги по факту", Format.money(it), icon = SIcons.checkOutline) }
         funding.paidAt?.let { LeaderRow("Оплачена", Format.dateTime(it), icon = SIcons.calendar) }
         funding.refundedAmount?.takeIf { it > 0 }?.let { LeaderRow("Возврат вам", Format.money(it), icon = SIcons.bank) }
         DoubleRule()
