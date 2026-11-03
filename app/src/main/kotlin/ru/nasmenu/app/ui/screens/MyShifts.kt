@@ -274,6 +274,9 @@ private fun BookingTicket(
                         modifier = Modifier.fillMaxWidth())
                 }
                 val phone = booking.employerPhone?.takeIf { Dial.uri(it) != null }
+                booking.contactsOpenAt?.takeIf { phone == null }?.let { opensAt ->
+                    SText("Телефон компании откроется ${Format.dateTime(opensAt)} — за 2 часа до начала.", TextRole.CAPTION, color = c.inkSoft)
+                }
                 if (phone != null || actions.canCancel) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (phone != null) {

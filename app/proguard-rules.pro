@@ -22,3 +22,8 @@
 # Tink (security-crypto)
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**
+
+# RuStore Push (сборка с -Pnasmenu.rustorePush=true): модели SDK передаются между процессами.
+-keep public class com.vk.push.** extends android.os.Parcelable
+-dontwarn com.vk.push.**
+-dontwarn ru.rustore.sdk.**

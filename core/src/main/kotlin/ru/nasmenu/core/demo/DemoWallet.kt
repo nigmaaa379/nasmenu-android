@@ -122,6 +122,18 @@ internal class DemoWallet(private val meta: Meta, private val makeId: () -> Int,
         return card
     }
 
+    /** Действующая карта компании для оплаты: конкретная или основная. */
+    fun paymentCard(id: Int? = null): PaymentMethod? = methods.values.firstOrNull {
+        it.purpose == MethodPurpose.PAYMENT && it.type == MethodType.CARD && it.isActive && (if (id != null) it.id == id else it.isDefault)
+    } ?: if (id == null) methods.values.firstOrNull { it.purpose == MethodPurpose.PAYMENT && it.type == MethodType.CARD && it.isActive } else null
+
+    /** Списание с сохранённой карты (автопродление тарифа): баланс не меняется, в истории — строка с картой. */
+    fun chargeCard(kind: TransactionKind, title: String, amount: Int, card: PaymentMethod) {
+        if (amount <= 0) return
+        balanceLedger += WalletTransaction("autopay-${makeId()}", kind, title, -amount, TransactionStatus.DONE, "Списано с карты", clock(),
+            methodTitle = card.title)
+    }
+
     /** Списать оплату смены с баланса; 409 — денег не хватает. */
     fun debit(shiftId: Int, title: String, total: Int) {
         if (balanceAvailable < total) {
@@ -131,6 +143,26 @@ internal class DemoWallet(private val meta: Meta, private val makeId: () -> Int,
         balanceAvailable -= total
         balanceLedger += WalletTransaction("funding-$shiftId", TransactionKind.SHIFT_PAYMENT, "Оплата смены №$shiftId «$title»",
             -total, TransactionStatus.HELD, "В резерве", clock(), shiftId = shiftId, methodTitle = BALANCE_TITLE)
+    }
+
+    /** Списать с баланса тариф или плату за перевод в штат; 409 — денег не хватает. */
+    fun charge(kind: TransactionKind, title: String, amount: Int, what: String) {
+        if (amount <= 0) return
+        if (balanceAvailable < amount) {
+            throw error(409, "conflict", "$what: нужно $amount ₽ с НДС, на балансе $balanceAvailable ₽. " +
+                "Пополните баланс по счёту в кошельке.")
+        }
+        balanceAvailable -= amount
+        balanceLedger += WalletTransaction("${kind.name.lowercase()}-${makeId()}", kind, title, -amount,
+            TransactionStatus.DONE, "Списано", clock(), methodTitle = BALANCE_TITLE)
+    }
+
+    /** Вернуть на баланс (исполнитель отказался от перехода в штат). */
+    fun refund(kind: TransactionKind, title: String, amount: Int) {
+        if (amount <= 0) return
+        balanceAvailable += amount
+        balanceLedger += WalletTransaction("${kind.name.lowercase()}-${makeId()}", kind, title, amount,
+            TransactionStatus.DONE, "Возвращено", clock(), methodTitle = BALANCE_TITLE)
     }
 
     fun createTopup(amount: Int, company: Company?): Topup {

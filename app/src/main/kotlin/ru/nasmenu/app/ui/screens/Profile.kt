@@ -74,6 +74,9 @@ fun ProfileScreen(
     onDocuments: () -> Unit = {},
     onOffer: () -> Unit = {},
     onSupport: () -> Unit = {},
+    onTariffs: () -> Unit = {},
+    onTeam: () -> Unit = {},
+    onWorkerTeams: () -> Unit = {},
 ) {
     val profile = app.profile ?: return
     var showDelete by remember { mutableStateOf(false) }
@@ -87,7 +90,9 @@ fun ProfileScreen(
         val tax = profile.tax
         if (profile.isWorker && tax != null) item { TaxCard(app, tax) }
         if (profile.isEmployer) item { CompanyCard(app, profile.company) }
+        if (profile.isEmployer && app.meta?.pricing?.enabled == true) item { BusinessCard(profile.tariff, onTariffs, onTeam) }
         item { DocumentsCard(app, onDocuments, onOffer) }
+        if (profile.isWorker && profile.level != null) item { LevelEntryCard(profile.level, onWorkerTeams) }
         item { SupportCard(app, onSupport) }
         if (PushSetup.configured && !app.isDemo) item { NotificationsCard() }
         item { SignInMethods(app) }
@@ -130,6 +135,8 @@ private fun Settings(app: AppModel, profile: Profile) {
     // Локальные значения, чтобы переключатель и город менялись сразу; при ошибке вернутся к профилю.
     var city by remember(profile.city) { mutableStateOf(profile.city) }
     var notifyNew by remember(profile.notifyNew) { mutableStateOf(profile.notifyNew) }
+    var instant by remember(profile.instantPayouts) { mutableStateOf(profile.instantPayouts == true) }
+    val pricing = app.meta?.pricing
     PaperCard {
         CardSectionTitle("Настройки")
         app.meta?.let { meta ->
@@ -153,6 +160,21 @@ private fun Settings(app: AppModel, profile: Profile) {
                     SText("Новые смены в моём городе", TextRole.CALLOUT, color = Theme.colors.ink)
                     SText(if (app.me?.telegramId != null) "Бот пришлёт сообщение в Telegram"
                         else "Нужен Telegram — привяжите его в «Способах входа»", TextRole.CAPTION, color = Theme.colors.inkSoft)
+                }
+            }
+            if (pricing != null && pricing.payoutDelayH > 0 && profile.instantPayouts != null) {
+                ToggleRow(instant, onChange = { value ->
+                    instant = value
+                    scope.launch {
+                        if (!app.updateProfile(ProfileUpdate(instantPayouts = value))) instant = app.profile?.instantPayouts == true
+                    }
+                }) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        SText("Мгновенные выплаты", TextRole.CALLOUT, color = Theme.colors.ink)
+                        SText(if (profile.level?.instantFree == true) "Бесплатно для уровня «Надёжный» — деньги сразу после подтверждения"
+                            else "${ru.nasmenu.core.domain.BusinessText.percent(pricing.extras.instantPayoutPct)} от суммы — сразу; " +
+                                "иначе бесплатно через ${pricing.payoutDelayH}${Format.NBSP}ч", TextRole.CAPTION, color = Theme.colors.inkSoft)
+                    }
                 }
             }
         }

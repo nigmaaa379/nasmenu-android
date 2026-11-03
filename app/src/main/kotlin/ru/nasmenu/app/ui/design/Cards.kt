@@ -121,7 +121,7 @@ fun ShiftCard(shift: Shift, now: Instant, onClick: () -> Unit) {
         TitleBlock(shift.category, shift.title, subtitle)
         LeaderRow(Format.shiftWhen(shift.startsAt, shift.endsAt, now), Format.hours(shift.hours), icon = SIcons.clock)
         AddressRow(shift.address)
-        if (shift.funded) GuaranteedBadge()
+        ShiftBadges(shift)
         DashedDivider()
         FitsRow(
             first = { MarkedText(Format.money(shift.pay), TextRole.TOTAL) },
@@ -154,3 +154,18 @@ fun ShiftStatusBadge(shift: Shift, now: Instant) {
 
 @Composable
 fun HSpace(width: androidx.compose.ui.unit.Dp) = Spacer(Modifier.width(width))
+
+/** Метки смены: «Оплата гарантирована», «Для своей команды», «Срочно», гарантия выхода, страховка. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+fun ShiftBadges(shift: Shift) {
+    val badges = ru.nasmenu.core.domain.BusinessText.badges(shift)
+    if (!shift.funded && badges.isEmpty()) return
+    androidx.compose.foundation.layout.FlowRow(
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
+    ) {
+        if (shift.funded) GuaranteedBadge()
+        badges.forEach { (title, tone) -> StatusBadge(title, tone) }
+    }
+}

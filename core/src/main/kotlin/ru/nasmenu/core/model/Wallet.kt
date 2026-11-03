@@ -50,6 +50,10 @@ enum class TransactionKind {
     @SerialName("shift_payment") SHIFT_PAYMENT,
     @SerialName("refund") REFUND,
     @SerialName("topup") TOPUP,
+    /** Оплата тарифа компании. */
+    @SerialName("subscription") SUBSCRIPTION,
+    /** Перевод исполнителя в штат (или возврат платы). */
+    @SerialName("hire") HIRE,
     /** Новый вид операции, которого приложение ещё не знает (показываем название и сумму с сервера). */
     @SerialName("other") OTHER,
 }

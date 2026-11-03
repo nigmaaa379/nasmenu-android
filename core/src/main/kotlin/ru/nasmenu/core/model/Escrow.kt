@@ -27,6 +27,12 @@ data class Funding(
     val refundedAmount: Int? = null,
     /** Чем оплачена смена (или идёт оплата). */
     val source: FundingSource? = null,
+    /** Расшифровка цены: выплаты, комиссия, опции и НДС. Старый сервер не присылает. */
+    val breakdown: PriceBreakdown? = null,
+    /** Итог после смены: комиссия только по тем, кто вышел. */
+    val charged: PriceBreakdown? = null,
+    /** Сколько сервис взял фактически (с НДС), когда расчёт по смене закрыт. */
+    val feeCharged: Int? = null,
 )
 
 /** Ответ `GET/POST /shifts/{id}/funding`: статус оплаты и смена после него. */

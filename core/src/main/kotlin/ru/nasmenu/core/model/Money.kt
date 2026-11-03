@@ -27,6 +27,14 @@ data class Payout(
     val shift: PayoutShift,
     /** Почему автоматическая выплата ещё не прошла (например, не указан банк). */
     val error: String? = null,
+    /** Сколько придёт на счёт: сумма за вычетом платы за мгновенную выплату. */
+    val net: Int = amount,
+    val instant: Boolean = false,
+    val instantFee: Int = 0,
+    /** Обычная выплата уходит не раньше этого времени. */
+    @Serializable(InstantSerializer::class) val availableAt: Instant? = null,
+    /** Можно забрать сразу («Получить сейчас»). */
+    val canInstant: Boolean = false,
 )
 
 /** Заработок исполнителя: начислено к выплате, выплачено, за месяц. */

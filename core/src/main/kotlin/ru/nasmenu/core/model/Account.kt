@@ -122,6 +122,12 @@ data class Profile(
     val tax: TaxInfo? = null,
     /** Реквизиты компании (только у работодателя; `null` — ещё не заполнены). */
     val company: Company? = null,
+    /** Мгновенные выплаты по умолчанию (исполнитель). */
+    val instantPayouts: Boolean? = null,
+    /** Уровень исполнителя. */
+    val level: WorkerLevel? = null,
+    /** Тариф компании (работодатель). */
+    val tariff: Subscription? = null,
 ) {
     val isWorker: Boolean get() = role == Role.WORKER
     val isEmployer: Boolean get() = role == Role.EMPLOYER
@@ -304,4 +310,5 @@ data class ProfileUpdate(
     val city: String? = null,
     val notifyNew: Boolean? = null,
     val payoutBank: String? = null,
+    val instantPayouts: Boolean? = null,
 )

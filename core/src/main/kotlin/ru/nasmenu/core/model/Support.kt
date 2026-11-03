@@ -91,8 +91,22 @@ data class SupportMeta(
 
 /** На каких платформах сервер умеет слать пуши (настроены ключи APNs и FCM). */
 @Serializable
-data class PushMeta(val ios: Boolean = false, val android: Boolean = false)
+data class PushMeta(val ios: Boolean = false, val android: Boolean = false, val rustore: Boolean = false) {
+    /** Сервер умеет слать пуши этому провайдеру Android (`fcm` или `rustore`). */
+    fun supports(provider: String): Boolean = if (provider == PushProvider.RUSTORE) rustore else android
+}
+
+/** Провайдеры пушей на Android: FCM (сервисы Google) и RuStore Push (устройства без Google). */
+object PushProvider {
+    const val FCM = "fcm"
+    const val RUSTORE = "rustore"
+}
 
 /** Ответ `POST /api/v1/devices`. */
 @Serializable
-data class PushDevice(val platform: String, val environment: String = "production", val pushEnabled: Boolean = false)
+data class PushDevice(
+    val platform: String,
+    val environment: String = "production",
+    val pushEnabled: Boolean = false,
+    val provider: String = PushProvider.FCM,
+)

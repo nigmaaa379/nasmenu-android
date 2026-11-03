@@ -13,6 +13,7 @@ import ru.nasmenu.core.model.OAuthStart
 import ru.nasmenu.core.model.Meta
 import ru.nasmenu.core.model.Profile
 import ru.nasmenu.core.model.ProfileUpdate
+import ru.nasmenu.core.model.PushProvider
 import ru.nasmenu.core.model.Role
 import ru.nasmenu.core.model.Rules
 import ru.nasmenu.core.net.ApiError
@@ -21,9 +22,12 @@ import ru.nasmenu.core.net.userMessage
 import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
 
-/** Токен пушей устройства (FCM); `null` — пуши не настроены или недоступны. */
+/** Токен пушей и через кого он выдан: FCM (сервисы Google) или RuStore Push (телефоны без Google). */
+data class PushToken(val value: String, val provider: String = PushProvider.FCM)
+
+/** Токен пушей устройства от предпочтительного провайдера; `null` — пуши не настроены или недоступны. */
 fun interface PushTokens {
-    suspend fun token(): String?
+    suspend fun token(): PushToken?
 }
 
 /** Корневое состояние: какой экран показывать, текущий пользователь, справочники, демо-режим. */
@@ -241,17 +245,24 @@ class AppModel(
     }
 
     /** Токен, на который сервер шлёт пуши этого аккаунта. */
-    var pushToken: String? by mutableStateOf(null)
+    var pushToken: PushToken? by mutableStateOf(null)
         private set
 
     /**
-     * Сообщить серверу токен пушей: после входа, при каждом запуске и когда FCM выдал новый токен ([token]).
+     * Сообщить серверу токен пушей: после входа, при каждом запуске и когда FCM или RuStore выдали новый токен ([token]).
+     * Пуши идут через одного провайдера: если на телефоне есть и Google, и RuStore, токен второго не регистрируется.
      * Ошибки не показываются — без пушей приложение работает как обычно.
      */
-    suspend fun registerPush(token: String? = null) {
+    suspend fun registerPush(token: PushToken? = null) {
         if (phase != Phase.Ready && phase != Phase.Registration) return
-        val value = token ?: quietly { push?.token() } ?: return
-        val device = quietly { api.registerDevice(value, "production", appVersion) } ?: return
+        val current = pushToken
+        val value = when {
+            token != null && current != null -> if (token.provider == current.provider) token else return
+            else -> quietly { push?.token() }?.let { preferred ->
+                if (token != null && token.provider == preferred.provider) token else preferred
+            }
+        } ?: return
+        val device = quietly { api.registerDevice(value.value, "production", appVersion, value.provider) } ?: return
         pushToken = value.takeIf { device.platform.isNotEmpty() }
     }
 
@@ -260,7 +271,7 @@ class AppModel(
 
     suspend fun signOut() {
         // Пуши этого аккаунта на устройство больше не нужны (сервер забудет токен и при отзыве сессии).
-        pushToken?.let { token -> quietly { api.unregisterDevice(token) } }
+        pushToken?.let { token -> quietly { api.unregisterDevice(token.value) } }
         pushToken = null
         api.logout()
         me = null

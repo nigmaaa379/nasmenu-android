@@ -19,10 +19,13 @@ import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import ru.nasmenu.app.BuildConfig
 import ru.nasmenu.app.MainActivity
 import ru.nasmenu.app.R
+import ru.nasmenu.app.feature.PushToken
 import ru.nasmenu.app.feature.PushTokens
+import ru.nasmenu.core.model.PushProvider
 import kotlin.coroutines.resume
 
 /**
@@ -56,30 +59,52 @@ object PushSetup {
     }
 }
 
-/** Токен FCM этого устройства. */
+/** Токен FCM этого устройства; без сервисов Google (Huawei, часть телефонов для РФ) — `null`. */
 class FcmTokens(private val context: Context) : PushTokens {
-    override suspend fun token(): String? {
+    override suspend fun token(): PushToken? {
         if (!PushSetup.initialize(context)) return null
-        return suspendCancellableCoroutine { cont ->
-            try {
-                FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
-                    if (cont.isActive) cont.resume(if (task.isSuccessful) task.result?.takeIf { it.isNotBlank() } else null)
+        val value = withTimeoutOrNull(TOKEN_TIMEOUT_MS) {
+            suspendCancellableCoroutine<String?> { cont ->
+                try {
+                    FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+                        if (cont.isActive) cont.resume(if (task.isSuccessful) task.result?.takeIf { it.isNotBlank() } else null)
+                    }
+                } catch (e: Exception) {
+                    if (cont.isActive) cont.resume(null)
                 }
-            } catch (e: Exception) {
-                if (cont.isActive) cont.resume(null)
             }
         }
+        return value?.let { PushToken(it, PushProvider.FCM) }
     }
 }
 
-/** События от сервиса FCM для открытого приложения: новый токен, пришло уведомление. */
+/** Токен RuStore Push — для телефонов без сервисов Google (сборка с `-Pnasmenu.rustorePush=true`, docs/PUSH.md). */
+class RuStoreTokens : PushTokens {
+    override suspend fun token(): PushToken? =
+        if (!RuStorePush.enabled) null else RuStorePush.token()?.let { PushToken(it, PushProvider.RUSTORE) }
+}
+
+/** Первый провайдер, выдавший токен: сначала FCM, без сервисов Google — RuStore. */
+class PreferredPushTokens(private val sources: List<PushTokens>) : PushTokens {
+    override suspend fun token(): PushToken? {
+        for (source in sources) source.token()?.let { return it }
+        return null
+    }
+}
+
+internal const val TOKEN_TIMEOUT_MS = 15_000L
+
+/** Пуши хоть через кого-то настроены в этой сборке. */
+val pushConfigured: Boolean get() = PushSetup.configured || RuStorePush.enabled
+
+/** События от сервисов FCM и RuStore для открытого приложения: новый токен, пришло уведомление. */
 object PushEvents {
-    private val tokenFlow = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    private val tokenFlow = MutableSharedFlow<PushToken>(extraBufferCapacity = 4)
     private val messageFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
-    val tokens: SharedFlow<String> get() = tokenFlow
+    val tokens: SharedFlow<PushToken> get() = tokenFlow
     val messages: SharedFlow<Unit> get() = messageFlow
 
-    fun newToken(token: String) {
+    fun newToken(token: PushToken) {
         tokenFlow.tryEmit(token)
     }
 
@@ -112,12 +137,19 @@ object Notifications {
 
     /** Спросить разрешение один раз: пуши настроены, Android 13+, ещё не спрашивали. */
     fun shouldAsk(context: Context): Boolean {
-        if (!PushSetup.configured || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || permissionGranted(context)) return false
+        if (!pushConfigured || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || permissionGranted(context)) return false
         return !context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(ASKED, false)
     }
 
     fun markAsked(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(ASKED, true).apply()
+    }
+
+    /** Пуш пришёл в открытое приложение (FCM или RuStore): показать в шторке и обновить счётчики. */
+    fun deliver(context: Context, title: String?, body: String?, data: Map<String, String>) {
+        val text = body ?: data["body"] ?: return
+        show(context, title ?: data["title"] ?: "НаСмену", text)
+        PushEvents.received()
     }
 
     fun show(context: Context, title: String, body: String) {
@@ -152,13 +184,10 @@ object Notifications {
 /** Сервис FCM: новый токен — на сервер, уведомление в открытом приложении — в шторку и обновить профиль. */
 class SmenaMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
-        PushEvents.newToken(token)
+        PushEvents.newToken(PushToken(token, PushProvider.FCM))
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        val title = message.notification?.title ?: message.data["title"] ?: "НаСмену"
-        val body = message.notification?.body ?: message.data["body"] ?: return
-        Notifications.show(this, title, body)
-        PushEvents.received()
+        Notifications.deliver(this, message.notification?.title, message.notification?.body, message.data)
     }
 }

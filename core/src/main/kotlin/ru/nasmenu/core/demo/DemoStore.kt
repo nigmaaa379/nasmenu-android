@@ -57,6 +57,8 @@ internal class DemoStore(val meta: Meta, val userId: Long) {
     val payouts = linkedMapOf<Int, DemoPayout>()
     val people = linkedMapOf<Long, DemoPerson>()
     val disputes = linkedMapOf<Int, Dispute>()
+    /** Ставки компании по её тарифу (подключает [DemoApi]); `null` — одна комиссия `escrow.fee_pct`. */
+    var pricingRates: (() -> ru.nasmenu.core.domain.Pricing.Rates)? = null
     private var nextId = 100
 
     companion object {

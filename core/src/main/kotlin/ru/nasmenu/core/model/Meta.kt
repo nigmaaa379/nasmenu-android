@@ -20,6 +20,8 @@ data class Meta(
     val documents: DocumentsMeta = DocumentsMeta(),
     val support: SupportMeta = SupportMeta(),
     val push: PushMeta = PushMeta(),
+    /** Тарифы и опции; старый сервер не присылает — одна комиссия `escrow.fee_pct`. */
+    val pricing: PricingInfo = PricingInfo(),
 ) {
     val cities: List<City> get() = regions.flatMap { it.cities }
     fun city(named: String): City? = cities.firstOrNull { it.name == named }

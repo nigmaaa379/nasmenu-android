@@ -18,8 +18,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.nasmenu.app.env.AppEnvironment
 import ru.nasmenu.app.feature.AppModel
+import ru.nasmenu.app.env.CrashReporter
 import ru.nasmenu.app.push.FcmTokens
+import ru.nasmenu.app.push.PreferredPushTokens
 import ru.nasmenu.app.push.PushEvents
+import ru.nasmenu.app.push.RuStoreTokens
 import ru.nasmenu.app.BuildConfig
 import ru.nasmenu.app.ui.design.LocalAppScope
 import ru.nasmenu.app.ui.screens.AppRoot
@@ -29,13 +32,14 @@ import ru.nasmenu.core.model.Role
 /** Состояние приложения переживает пересоздание экрана; клиент API и сессия — общие. */
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     val env = AppEnvironment(application)
-    val app: AppModel = AppModel(env.makeClient(), makeDemoApi = env::makeDemo, allowAnyOAuthHost = BuildConfig.DEBUG,
-        push = FcmTokens(application), appVersion = env.appVersion)
+    private val client = env.makeClient()
+    val app: AppModel = AppModel(client, makeDemoApi = env::makeDemo, allowAnyOAuthHost = BuildConfig.DEBUG,
+        push = PreferredPushTokens(listOf(FcmTokens(application), RuStoreTokens())), appVersion = env.appVersion)
     private var started = false
 
     init {
         env.onUnauthorized = { withContext(Dispatchers.Main) { app.sessionExpired() } }
-        // Сервис FCM выдал новый токен или принёс уведомление, пока приложение открыто.
+        // Сервис FCM или RuStore выдал новый токен или принёс уведомление, пока приложение открыто.
         viewModelScope.launch { PushEvents.tokens.collect { app.registerPush(it) } }
         viewModelScope.launch { PushEvents.messages.collect { app.pushReceived() } }
     }
@@ -50,6 +54,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 "employer" -> app.enterDemo(Role.EMPLOYER)
                 "new" -> app.enterDemo(null)
                 else -> app.start()
+            }
+        }
+        // Отчёты о падениях прошлых запусков — на сервер, не мешая старту (без связи подождут).
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                CrashReporter.collectExits(getApplication())
+                CrashReporter.flush(getApplication(), client)
             }
         }
     }
