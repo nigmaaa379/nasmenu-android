@@ -86,7 +86,27 @@ data class TariffsState(
     val balance: Int = 0,
     /** Сколько списано при смене тарифа (только в ответе `POST /tariff`). */
     val charged: Int? = null,
+    /** Автопродление с карты; старый сервер не присылает — продление только с баланса. */
+    val autopay: Autopay = Autopay(),
 )
+
+/** Карта компании, с которой продлевается тариф. */
+@Serializable
+data class AutopayCard(val id: Int, val title: String = "")
+
+/**
+ * Автопродление тарифа: в конце периода сервер списывает с баланса, а если не хватает — с сохранённой карты.
+ * [available] — на сервере подключены тарифы и оплата картой.
+ */
+@Serializable
+data class Autopay(
+    val available: Boolean = false,
+    val enabled: Boolean = false,
+    val card: AutopayCard? = null,
+    val order: String = "balance_then_card",
+) {
+    val active: Boolean get() = enabled && card != null
+}
 
 @Serializable
 data class TariffPreview(val tariff: String, val points: Int = 1, val charge: Int = 0, val balance: Int = 0)

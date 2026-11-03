@@ -1,5 +1,6 @@
 package ru.nasmenu.core.domain
 
+import ru.nasmenu.core.model.Autopay
 import ru.nasmenu.core.model.HireOffer
 import ru.nasmenu.core.model.HireStatus
 import ru.nasmenu.core.model.LevelCode
@@ -91,6 +92,25 @@ object BusinessText {
             (state.charged ?: 0) > 0 -> "Тариф ${current(sub)} подключён. С баланса списано ${Format.money(state.charged ?: 0)}."
             else -> "Тариф «${sub.title}» подключён."
         }
+    }
+
+    /** Подсказка под переключателем автопродления. */
+    fun autopayHint(autopay: Autopay): String {
+        val card = autopay.card
+        return if (autopay.enabled && card != null) {
+            "В конце периода спишем с баланса, а если на нём не хватит — с карты ${card.title.ifBlank { "компании" }}. " +
+                "Тариф не прервётся."
+        } else {
+            "Сейчас тариф продлевается только с баланса: не хватит денег — перейдёте на «Старт». " +
+                "Включите, чтобы недостающее списывалось с карты компании из кошелька."
+        }
+    }
+
+    /** Сообщение после переключения автопродления. */
+    fun autopayChanged(autopay: Autopay): String {
+        val card = autopay.card
+        return if (autopay.enabled && card != null) "Автопродление включено: ${card.title.ifBlank { "карта компании" }}."
+        else "Автопродление выключено: тариф продлевается только с баланса."
     }
 
     /** Ставка исполнителя у компании: команда или сколько смен до неё. */
