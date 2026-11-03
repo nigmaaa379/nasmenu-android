@@ -10,7 +10,17 @@ import ru.nasmenu.core.domain.Requisites
 import ru.nasmenu.core.domain.Validation
 import ru.nasmenu.core.domain.issues
 import ru.nasmenu.core.domain.trimmed
+import ru.nasmenu.core.domain.Pricing
 import ru.nasmenu.core.model.AdminDispute
+import ru.nasmenu.core.model.HireOffer
+import ru.nasmenu.core.model.PartyRef
+import ru.nasmenu.core.model.ShiftQuote
+import ru.nasmenu.core.model.TariffPreview
+import ru.nasmenu.core.model.TariffsState
+import ru.nasmenu.core.model.Team
+import ru.nasmenu.core.model.TeamJoin
+import ru.nasmenu.core.model.WorkerLevel
+import ru.nasmenu.core.model.WorkerTeam
 import ru.nasmenu.core.model.AdminSupportList
 import ru.nasmenu.core.model.AdminSupportTicket
 import ru.nasmenu.core.model.PushDevice
@@ -126,6 +136,9 @@ class DemoApi(
     /** Кошелёк демо-пользователя: карты, номера СБП, счета на пополнение, баланс компании. */
     private val purse = DemoWallet(meta, { store.makeId() }, clock)
 
+    /** Тариф компании, своя команда, перевод в штат, уровни и мгновенные выплаты. */
+    private val business = DemoBusiness(store, purse, clock)
+
     /** Оферта, договоры, акты и счета — из записей и пополнений. */
     private val papers = DemoDocuments(store, purse, clock, offerAccepted)
 
@@ -146,7 +159,12 @@ class DemoApi(
             )
             null -> Unit
         }
-        if (registeredAs == Role.EMPLOYER) purse.seedEmployer(start, me.profile?.company)
+        store.pricingRates = { business.rates() }
+        if (registeredAs == Role.EMPLOYER) {
+            purse.seedEmployer(start, me.profile?.company)
+            business.seedEmployer(start)
+        }
+        if (registeredAs == Role.WORKER) business.seedWorker(start, me.profile?.city ?: "Симферополь")
         if (registeredAs != null) help.seed(start)
     }
 
@@ -165,7 +183,13 @@ class DemoApi(
 
     /** Профиль с офертой и счётчиком актов на подпись — как `GET /me` сервера. */
     private fun meView(): Me = if (me.registered) {
-        me.copy(offer = papers.offerStatus(), documentsAwaiting = papers.awaiting(), supportUnread = help.unread())
+        me.copy(profile = me.profile?.let { p ->
+            when {
+                p.isEmployer && meta.pricing.enabled -> p.copy(tariff = business.subscription())
+                p.isWorker -> p.copy(level = business.level(), instantPayouts = p.instantPayouts ?: false)
+                else -> p
+            }
+        }, offer = papers.offerStatus(), documentsAwaiting = papers.awaiting(), supportUnread = help.unread())
     } else {
         me.copy(supportUnread = help.unread())
     }
@@ -280,21 +304,7 @@ class DemoApi(
     }
 
     /** В демо реквизиты «сверены с ЕГРЮЛ», если ИНН есть в справочнике. */
-    private fun companyOf(requisites: CompanyRequisites, checked: Instant = clock()): Company {
-        val form = meta.company.legalForms.firstOrNull { it.code == requisites.legalForm }?.title ?: ""
-        val basis = meta.company.signatoryBases.firstOrNull { it.code == requisites.signatoryBasis }?.title ?: ""
-        val found = DemoRegistry.company(requisites.inn)
-        return Company(
-            legalForm = requisites.legalForm, legalFormTitle = form, inn = requisites.inn, kpp = requisites.kpp,
-            ogrn = requisites.ogrn, fullName = requisites.fullName, shortName = requisites.shortName,
-            legalAddress = requisites.legalAddress, source = if (found != null) "registry" else "manual",
-            registryStatus = found?.status ?: "", signatoryName = requisites.signatoryName,
-            signatoryPosition = requisites.signatoryPosition, signatoryBasis = requisites.signatoryBasis,
-            signatoryBasisTitle = basis, signatoryDoc = requisites.signatoryDoc, bik = requisites.bik,
-            bankName = requisites.bankName, account = requisites.account, corrAccount = requisites.corrAccount,
-            docEmail = requisites.docEmail, checkedAt = if (found != null) checked else null, updatedAt = checked,
-        )
-    }
+    private fun companyOf(requisites: CompanyRequisites, checked: Instant = clock()): Company = meta.companyOf(requisites, checked)
 
     override suspend fun checkTaxStatus(inn: String?): Me = op {
         var profile = requireProfile()
@@ -360,6 +370,7 @@ class DemoApi(
             else issues["city"] = "Выберите город из списка."
         }
         update.notifyNew?.let { profile = profile.copy(notifyNew = it) }
+        update.instantPayouts?.let { if (profile.isWorker) profile = profile.copy(instantPayouts = it) }
         update.payoutBank?.let { bank ->
             if (bank.isEmpty()) profile = profile.copy(payoutBank = null)
             else Validation.bankName(bank).collect(issues)?.let { profile = profile.copy(payoutBank = it) }
@@ -426,6 +437,7 @@ class DemoApi(
         val minBook = meta.rules.minBookBeforeMin * 60L
         val open = shifts.values
             .filter { it.shift.city == target && it.shift.status == ShiftStatus.OPEN && it.ownerId != USER_ID }
+            .filter { !it.shift.teamOnly || business.inTeam(it.ownerId, USER_ID) }
             .filter { Duration.between(now, it.shift.startsAt).seconds >= minBook }
             .filter { !fundingRequired || it.shift.funded }
             .filter { category == null || it.shift.category == category }
@@ -462,6 +474,9 @@ class DemoApi(
             startsAt = clean.startsAt, endsAt = clean.endsAt, pay = clean.pay, slots = clean.slots,
             description = clean.description,
             employer = EmployerSummary(profile.displayName, profile.rating, profile.ratingCount),
+            audience = if (clean.audience == "team") "team" else "all",
+            guarantee = clean.guarantee || (meta.pricing.enabled && business.rates().guaranteeIncluded),
+            urgent = clean.urgent, insurance = clean.insurance,
             checkinCode = "%04d".format(1000 + id % 9000),
             funded = !escrow.enabled,
         )
@@ -506,12 +521,15 @@ class DemoApi(
                     checkinAt = stored.record.checkinAt, checkoutAt = stored.record.checkoutAt, rated = stored.ratedByEmployer,
                     escrow = escrowOf(stored), dispute = disputeFor(stored.record.id),
                     canDispute = canDispute(stored, DisputeParty.EMPLOYER),
-                    worker = RosterWorker(
-                        name = person?.profile?.fullName ?: "Исполнитель",
-                        phone = person?.profile?.phone ?: "+79780000000",
-                        rating = person?.profile?.rating, ratingCount = person?.profile?.ratingCount ?: 0,
-                        strikes = person?.profile?.strikes ?: 0,
-                    ),
+                    worker = business.contactsOpen(USER_ID, stored.workerId, shifts.getValue(shiftId).shift).let { open ->
+                        RosterWorker(
+                            name = person?.profile?.fullName ?: "Исполнитель",
+                            phone = if (open) person?.profile?.phone ?: "+79780000000" else "",
+                            rating = person?.profile?.rating, ratingCount = person?.profile?.ratingCount ?: 0,
+                            strikes = person?.profile?.strikes ?: 0,
+                            id = stored.workerId, phoneHidden = !open, level = business.level(stored.workerId).code,
+                        )
+                    },
                 )
             }
     }
@@ -525,9 +543,13 @@ class DemoApi(
         if (profile.blocked) throw error(403, "forbidden", "Аккаунт заблокирован за отмены или невыходы. Напишите в поддержку.")
         if (!profile.canBook) throw error(403, "tax_status_required", profile.tax?.message ?: "Брать смены могут только самозанятые или ИП.")
         papers.requireOffer()
-        val shift = store.withCounts(requireShift(shiftId).shift)
+        val owned = requireShift(shiftId)
+        val shift = store.withCounts(owned.shift)
         val now = clock()
         if (shift.status != ShiftStatus.OPEN) throw error(409, "conflict", "Смена отменена работодателем.")
+        if (shift.teamOnly && !business.inTeam(owned.ownerId, USER_ID)) {
+            throw error(403, "forbidden", "Эта смена — только для своей команды компании.")
+        }
         if (fundingRequired && !shift.funded) {
             throw error(409, "conflict", "Работодатель ещё не оплатил смену — запись откроется после оплаты.")
         }
@@ -659,20 +681,8 @@ class DemoApi(
         RatingResult(bookingId, score)
     }
 
-    override suspend fun earnings(): Earnings = op {
-        val profile = requireProfile()
-        if (!profile.isWorker) throw error(403, "forbidden", "Раздел для исполнителей.")
-        val mine = payouts.values.filter { it.workerId == USER_ID }.map { it.payout }
-        val monthStart = MoscowTime.zoned(clock()).withDayOfMonth(1).truncatedTo(ChronoUnit.DAYS).toInstant()
-        val completed = bookings.values.count { it.workerId == USER_ID && it.record.status == BookingStatus.COMPLETED }
-        Earnings(
-            pending = mine.filter { it.status == PayoutStatus.PENDING }.sumOf { it.amount },
-            paid = mine.filter { it.status == PayoutStatus.PAID }.sumOf { it.amount },
-            month = mine.filter { it.createdAt >= monthStart }.sumOf { it.amount },
-            completed = completed, payoutBank = profile.payoutBank, payoutPhone = profile.phone,
-            recent = mine.sortedByDescending { it.createdAt }.take(10),
-            guaranteed = guaranteedForMe(),
-        )
+    override suspend fun earnings(): Earnings = workerOp {
+        store.earnings(USER_ID, requireProfile(), clock(), guaranteedForMe(), business::payoutView)
     }
 
     // endregion
@@ -803,6 +813,43 @@ class DemoApi(
     /** После добавления способа выплаты — повторить зависшие выплаты. */
     private fun retryPayouts() {
         payouts.keys.toList().forEach(::executePayout)
+    }
+
+    // endregion
+    // region Тарифы и своя команда
+
+    private suspend fun <T> employerOp(block: () -> T): T = op { requireEmployer(); block() }
+    private suspend fun <T> workerOp(block: () -> T): T = op { requireWorker(); block() }
+
+    override suspend fun tariffs(): TariffsState = employerOp { business.state() }
+    override suspend fun previewTariff(code: String, points: Int): TariffPreview = employerOp { business.preview(code, points) }
+    override suspend fun changeTariff(code: String, points: Int): TariffsState = employerOp { business.change(code, points) }
+    override suspend fun quoteShift(draft: ShiftDraft): ShiftQuote = employerOp { business.quote(draft) }
+    override suspend fun team(): Team = employerOp { business.team() }
+    override suspend fun regenerateTeamCode(): Team = employerOp { business.regenerateCode() }
+    override suspend fun removeTeamMember(workerId: Long): Team = employerOp { business.remove(workerId) }
+    override suspend fun offerHire(workerId: Long, message: String): HireOffer = employerOp { business.offerHire(workerId, message) }
+    override suspend fun cancelHireOffer(id: Int): HireOffer = employerOp { business.cancelHire(id) }
+    override suspend fun myTeams(): List<WorkerTeam> = workerOp { business.teams() }
+    override suspend fun joinTeam(code: String): TeamJoin = workerOp { business.joinTeam(code) }
+    override suspend fun leaveTeam(employerId: Long): List<WorkerTeam> = workerOp { business.leave(employerId) }
+    override suspend fun hireOffers(): List<HireOffer> = workerOp { business.offersForWorker() }
+    override suspend fun decideHireOffer(id: Int, accept: Boolean): HireOffer = workerOp { business.decide(id, accept) }
+    override suspend fun myLevel(): WorkerLevel = workerOp { business.level() }
+
+    override suspend fun instantPayout(payoutId: Int): Payout = workerOp {
+        val entry = payouts[payoutId]?.takeIf { it.workerId == USER_ID } ?: throw error(404, "not_found", "Выплата не найдена.")
+        payouts[payoutId] = entry.copy(payout = business.makeInstant(entry.payout))
+        executePayout(payoutId)
+        business.payoutView(payouts.getValue(payoutId).payout)
+    }
+
+    private fun requireEmployer(): Profile = requireProfile().also {
+        if (!it.isEmployer) throw error(403, "forbidden", "Раздел для работодателей.")
+    }
+
+    private fun requireWorker(): Profile = requireProfile().also {
+        if (!it.isWorker) throw error(403, "forbidden", "Раздел для исполнителей.")
     }
 
     // endregion
@@ -958,28 +1005,7 @@ class DemoApi(
 
     override suspend fun adminStats(): AdminStats = op {
         requireAdmin()
-        val everyone = allPeople()
-        val workers = everyone.filter { it.profile.isWorker }
-        val employers = everyone.filter { it.profile.isEmployer }
-        val now = clock()
-        val monthAgo = now.minusSeconds(30 * 86_400L)
-        val recent = bookings.values.filter { it.record.createdAt > monthAgo }
-        val byStatus = recent.groupingBy { it.record.status.name.lowercase() }.eachCount()
-        val finished = recent.filter { it.record.status == BookingStatus.COMPLETED || it.record.status == BookingStatus.NO_SHOW }
-        val fill = if (finished.isEmpty()) null
-        else finished.count { it.record.status == BookingStatus.COMPLETED }.toDouble() / finished.size * 100
-        val paid = payouts.values.filter { it.payout.status == PayoutStatus.PAID && (it.payout.paidAt ?: Instant.MIN) > monthAgo }
-        AdminStats(
-            workers = workers.size, employers = employers.size,
-            employersPending = employers.count { !it.profile.verified },
-            blocked = everyone.count { it.profile.blocked },
-            openShifts = shifts.values.count { it.shift.status == ShiftStatus.OPEN && it.shift.startsAt > now },
-            bookings30d = byStatus, fillRate = fill?.let { (it * 10).roundToInt() / 10.0 },
-            payoutsPending = payouts.values.filter { it.payout.status == PayoutStatus.PENDING }.sumOf { it.payout.amount },
-            payoutsPaid30d = paid.sumOf { it.payout.amount },
-            workersByRegion = workers.groupingBy { it.profile.region }.eachCount(),
-            disputesOpen = disputes.values.count { it.status == DisputeStatus.OPEN },
-        )
+        store.adminStats(USER_ID, clock())
     }
 
     override suspend fun pendingEmployers(): List<AdminUser> = op {
@@ -1089,8 +1115,10 @@ class DemoApi(
         val owned = stored?.let { shifts[it.record.shiftId] }
         if (stored == null || owned == null) throw error(404, "not_found", "Запись не найдена.")
         val shift = store.withCounts(owned.shift).copy(checkinCode = null)
-        val phone = if (stored.record.status.isActive) people[owned.ownerId]?.profile?.phone ?: "+79785550050" else null
-        return Booking(recordWithRating(stored, forEmployer = false), shift, phone)
+        val open = business.contactsOpen(owned.ownerId, USER_ID, owned.shift)
+        val phone = if (stored.record.status.isActive && open) people[owned.ownerId]?.profile?.phone ?: "+79785550050" else null
+        val opensAt = if (stored.record.status.isActive && !open) business.contactsOpenAt(owned.shift) else null
+        return Booking(recordWithRating(stored, forEmployer = false), shift, phone, opensAt)
     }
 
     private val fundingRequired: Boolean get() = escrow.enabled && escrow.required
@@ -1138,27 +1166,8 @@ class DemoApi(
         .filter { escrow.enabled && it.funded }
         .sumOf { it.pay }
 
-    private fun adminDispute(dispute: Dispute): AdminDispute? {
-        val stored = bookings[dispute.bookingId] ?: return null
-        val owned = shifts[stored.record.shiftId] ?: return null
-        val shift = owned.shift
-        val everyone = allPeople()
-        fun participant(id: Long) = everyone.firstOrNull { it.id == id }?.let { p ->
-            DisputeParticipant(p.id, if (p.profile.isEmployer) p.profile.displayName else p.profile.fullName, p.profile.phone)
-        }
-        return AdminDispute(
-            dispute = dispute,
-            booking = DisputeBooking(stored.record.id, stored.record.status, stored.record.checkinAt, stored.record.checkoutAt),
-            shift = DisputeShift(shift.id, shift.title, shift.city, shift.address, shift.startsAt, shift.endsAt, shift.pay, shift.funded),
-            worker = participant(stored.workerId), employer = participant(owned.ownerId),
-        )
-    }
-
-    private fun allPeople(): List<DemoPerson> = buildList {
-        addAll(people.values)
-        val profile = me.profile
-        if (profile != null && me.registered) add(DemoPerson(USER_ID, profile, ""))
-    }
+    private fun adminDispute(dispute: Dispute): AdminDispute? = store.adminDispute(dispute, allPeople())
+    private fun allPeople(): List<DemoPerson> = store.allPeople(USER_ID)
 
     private fun save(person: DemoPerson) {
         if (person.id == USER_ID) me = me.copy(profile = person.profile) else people[person.id] = person
@@ -1172,25 +1181,8 @@ class DemoApi(
         return person
     }
 
-    private fun adminUser(person: DemoPerson): AdminUser = AdminUser(
-        id = person.id, role = person.profile.role, fullName = person.profile.fullName,
-        companyName = person.profile.companyName, phone = person.profile.phone, region = person.profile.region,
-        city = person.profile.city, inn = person.inn, verified = person.profile.verified, blocked = person.profile.blocked,
-        strikes = person.profile.strikes, rating = person.profile.rating, ratingCount = person.profile.ratingCount,
-        tax = person.profile.tax, company = person.profile.company,
-    )
-
-    private fun adminPayout(entry: DemoPayout): AdminPayout {
-        val person = if (entry.workerId == USER_ID) allPeople().firstOrNull { it.id == USER_ID } else people[entry.workerId]
-        return AdminPayout(
-            id = entry.payout.id, amount = entry.payout.amount, status = entry.payout.status,
-            createdAt = entry.payout.createdAt, paidAt = entry.payout.paidAt, shift = entry.payout.shift,
-            worker = AdminPayoutWorker(
-                id = entry.workerId, name = person?.profile?.fullName ?: "Исполнитель",
-                phone = person?.profile?.phone ?: "", bank = person?.profile?.payoutBank, inn = person?.inn ?: "",
-            ),
-        )
-    }
+    private fun adminUser(person: DemoPerson): AdminUser = person.toAdminUser()
+    private fun adminPayout(entry: DemoPayout): AdminPayout = store.adminPayout(entry, USER_ID)
 
     // endregion
 }
