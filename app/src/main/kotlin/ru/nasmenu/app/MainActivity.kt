@@ -1,6 +1,7 @@
 package ru.nasmenu.app
 
 import android.app.Application
+import android.content.Intent
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +18,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ru.nasmenu.app.env.AppEnvironment
 import ru.nasmenu.app.feature.AppModel
+import ru.nasmenu.app.env.CrashReporter
+import ru.nasmenu.app.push.FcmTokens
+import ru.nasmenu.app.push.PreferredPushTokens
+import ru.nasmenu.app.push.PushEvents
+import ru.nasmenu.app.push.RuStoreTokens
+import ru.nasmenu.app.BuildConfig
 import ru.nasmenu.app.ui.design.LocalAppScope
 import ru.nasmenu.app.ui.screens.AppRoot
 import ru.nasmenu.app.ui.theme.SmenaTheme
@@ -25,11 +32,16 @@ import ru.nasmenu.core.model.Role
 /** Состояние приложения переживает пересоздание экрана; клиент API и сессия — общие. */
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     val env = AppEnvironment(application)
-    val app: AppModel = AppModel(env.makeClient(), makeDemoApi = env::makeDemo)
+    private val client = env.makeClient()
+    val app: AppModel = AppModel(client, makeDemoApi = env::makeDemo, allowAnyOAuthHost = BuildConfig.DEBUG,
+        push = PreferredPushTokens(listOf(FcmTokens(application), RuStoreTokens())), appVersion = env.appVersion)
     private var started = false
 
     init {
         env.onUnauthorized = { withContext(Dispatchers.Main) { app.sessionExpired() } }
+        // Сервис FCM или RuStore выдал новый токен или принёс уведомление, пока приложение открыто.
+        viewModelScope.launch { PushEvents.tokens.collect { app.registerPush(it) } }
+        viewModelScope.launch { PushEvents.messages.collect { app.pushReceived() } }
     }
 
     /** Первый запуск: обычный старт или сразу демо (`--es smena.demo worker|employer|new`). */
@@ -44,6 +56,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 else -> app.start()
             }
         }
+        // Отчёты о падениях прошлых запусков — на сервер, не мешая старту (без связи подождут).
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                CrashReporter.collectExits(getApplication())
+                CrashReporter.flush(getApplication(), client)
+            }
+        }
+    }
+
+    /** Возврат из браузера после Яндекс ID или VK ID. */
+    fun handleRedirect(intent: Intent?) {
+        val data = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString ?: return
+        viewModelScope.launch { app.handleAuthRedirect(data) }
     }
 }
 
@@ -62,7 +87,9 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
-        model.launch(intent?.getStringExtra(DEMO_EXTRA))
+        // Запуск сразу в демо — только для отладочной сборки (скриншоты, ручные проверки), не для релиза.
+        model.launch(if (BuildConfig.DEBUG) intent?.getStringExtra(DEMO_EXTRA) else null)
+        if (savedInstanceState == null) model.handleRedirect(intent)
         setContent {
             SmenaTheme {
                 CompositionLocalProvider(LocalAppScope provides model.viewModelScope) {
@@ -70,5 +97,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        model.handleRedirect(intent)
     }
 }

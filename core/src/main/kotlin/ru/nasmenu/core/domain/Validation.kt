@@ -49,6 +49,114 @@ object Validation {
         return Checked.Ok(inn)
     }
 
+    private val emailPattern = Regex("^[^@\\s]{1,64}@[^@\\s.]+(\\.[^@\\s.]+)*\\.[^@\\s.]{2,}$")
+
+    /** Почта для входа по коду: без пробелов, в нижнем регистре, как нормализует сервер. */
+    fun email(raw: String, field: String = "destination"): Checked<String> {
+        val value = raw.trim().lowercase()
+        if (value.length > 254 || !emailPattern.matches(value) || ".." in value) {
+            return Checked.Bad(FieldIssue(field, "Проверьте адрес почты, например name@yandex.ru."))
+        }
+        return Checked.Ok(value)
+    }
+
+    // --- Реквизиты компании: те же правила, что у сервера (поля `company.<имя>`) ---
+
+    private val accountWeights = intArrayOf(7, 1, 3)
+
+    private fun digitsOnly(raw: String): String = raw.filterNot { it.isWhitespace() || it == '-' }
+
+    private fun accountSum(value: String): Int = value.mapIndexed { i, ch -> (ch - '0') * accountWeights[i % 3] }.sum()
+
+    /** Контрольный ключ счёта (579-П): 3 цифры из БИК + 20 цифр счёта, веса 7-1-3. */
+    fun accountKeyOk(bik: String, account: String, corr: Boolean = false): Boolean {
+        if (bik.length != 9 || account.length != 20 || !(bik + account).all { it in '0'..'9' }) return false
+        val prefix = if (corr) "0" + bik.substring(4, 6) else bik.takeLast(3)
+        return accountSum(prefix + account) % 10 == 0
+    }
+
+    /** Счёт с верным ключом (9-я цифра) — для демо-данных и тестов. */
+    fun withAccountKey(bik: String, account: String, corr: Boolean = false): String {
+        val base = account.substring(0, 8) + "0" + account.substring(9)
+        val prefix = if (corr) "0" + bik.substring(4, 6) else bik.takeLast(3)
+        val key = (10 - accountSum(prefix + base) % 10) % 10 * 7 % 10
+        return base.substring(0, 8) + key + base.substring(9)
+    }
+
+    private fun bad(field: String, message: String) = Checked.Bad(FieldIssue("company.$field", message))
+
+    fun companyInn(raw: String, individual: Boolean): Checked<String> {
+        val inn = digitsOnly(raw)
+        if (inn.length != (if (individual) 12 else 10)) {
+            return bad("inn", if (individual) "ИНН ИП — 12 цифр." else "ИНН юрлица — 10 цифр.")
+        }
+        if (!isValidInn(inn)) return bad("inn", "Некорректный ИНН: проверьте цифры.")
+        return Checked.Ok(inn)
+    }
+
+    fun bik(raw: String): Checked<String> {
+        val bik = digitsOnly(raw)
+        if (bik.length != 9 || !bik.all { it in '0'..'9' }) return bad("bik", "БИК состоит из 9 цифр.")
+        if (!bik.startsWith("04")) return bad("bik", "БИК российского банка начинается с 04.")
+        return Checked.Ok(bik)
+    }
+
+    fun account(raw: String, bik: String): Checked<String> {
+        val account = digitsOnly(raw)
+        if (account.length != 20 || !account.all { it in '0'..'9' }) return bad("account", "Расчётный счёт состоит из 20 цифр.")
+        if (account.take(3) !in setOf("405", "406", "407", "408")) {
+            return bad("account", "Расчётный счёт организации начинается с 405–408.")
+        }
+        if (!accountKeyOk(bik, account)) return bad("account", "Счёт не сходится с БИК: проверьте цифры счёта и БИК.")
+        return Checked.Ok(account)
+    }
+
+    fun corrAccount(raw: String, bik: String): Checked<String> {
+        val corr = digitsOnly(raw)
+        if (corr.length != 20 || !corr.all { it in '0'..'9' } || !corr.startsWith("30101")) {
+            return bad("corr_account", "Корр. счёт: 20 цифр, начинается с 30101.")
+        }
+        if (corr.takeLast(3) != bik.takeLast(3) || !accountKeyOk(bik, corr, corr = true)) {
+            return bad("corr_account", "Корр. счёт не сходится с БИК.")
+        }
+        return Checked.Ok(corr)
+    }
+
+    fun isValidOgrn(ogrn: String): Boolean {
+        if (!ogrn.all { it in '0'..'9' }) return false
+        return when (ogrn.length) {
+            13 -> ogrn.substring(0, 12).toLong() % 11 % 10 == (ogrn[12] - '0').toLong()
+            15 -> ogrn.substring(0, 14).toLong() % 13 % 10 == (ogrn[14] - '0').toLong()
+            else -> false
+        }
+    }
+
+    fun ogrn(raw: String, individual: Boolean): Checked<String> {
+        val ogrn = digitsOnly(raw)
+        val (need, title) = if (individual) 15 to "ОГРНИП" else 13 to "ОГРН"
+        if (ogrn.length != need || !ogrn.all { it in '0'..'9' }) return bad("ogrn", "$title состоит из $need цифр.")
+        if (!isValidOgrn(ogrn)) return bad("ogrn", "Некорректный $title: проверьте цифры.")
+        return Checked.Ok(ogrn)
+    }
+
+    private val kppPattern = Regex("^\\d{4}[\\dA-Z]{2}\\d{3}$")
+
+    fun kpp(raw: String): Checked<String> {
+        val kpp = digitsOnly(raw).uppercase()
+        if (!kppPattern.matches(kpp)) return bad("kpp", "КПП состоит из 9 символов, например 910201001.")
+        return Checked.Ok(kpp)
+    }
+
+    /** Обязательный текст реквизитов: адрес, наименование, должность, доверенность. */
+    fun text(raw: String, field: String, label: String, minLength: Int = 2, maxLength: Int = 300): Checked<String> {
+        val text = raw.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+        val length = text.codePointCount(0, text.length)
+        if (length == 0) return bad(field, "Обязательное поле.")
+        if (length < minLength) return bad(field, "$label: слишком коротко.")
+        if (length > maxLength) return bad(field, "$label: не длиннее $maxLength символов.")
+        return Checked.Ok(text)
+    }
+
     fun phone(raw: String): Checked<String> {
         var digits = raw.filter { it in '0'..'9' }
         digits = when {

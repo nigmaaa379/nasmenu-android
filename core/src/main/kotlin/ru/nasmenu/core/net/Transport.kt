@@ -28,8 +28,9 @@ fun interface HttpTransport {
     suspend fun send(request: HttpRequest): HttpResponse
 }
 
-/** Транспорт без cookie и кэша — токен передаётся только заголовком. */
+/** Транспорт без cookie и кэша — токен передаётся только заголовком. Тело ответа — не больше [maxBodyBytes]. */
 class OkHttpTransport(
+    private val maxBodyBytes: Long = DEFAULT_MAX_BODY_BYTES,
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -58,10 +59,33 @@ class OkHttpTransport(
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    val result = response.use { HttpResponse(it.code, it.body?.bytes() ?: ByteArray(0)) }
+                    // Чтение тела тоже может упасть (обрыв соединения, таймаут) — иначе корутина зависнет.
+                    val result = try {
+                        response.use { HttpResponse(it.code, readLimited(it)) }
+                    } catch (e: IOException) {
+                        if (!cont.isCancelled) cont.resumeWithException(ApiError.Transport(e.message ?: e.javaClass.simpleName))
+                        return
+                    } catch (e: ApiError) {
+                        if (!cont.isCancelled) cont.resumeWithException(e)
+                        return
+                    }
                     cont.resume(result)
                 }
             })
         }
+    }
+
+    private fun readLimited(response: Response): ByteArray {
+        val body = response.body ?: return ByteArray(0)
+        val declared = body.contentLength()
+        if (declared > maxBodyBytes) throw ApiError.Transport("Слишком большой ответ сервера")
+        val source = body.source()
+        // request(n) возвращает true, если в буфере набралось больше лимита — дальше не читаем.
+        if (source.request(maxBodyBytes + 1)) throw ApiError.Transport("Слишком большой ответ сервера")
+        return source.buffer.readByteArray()
+    }
+
+    companion object {
+        const val DEFAULT_MAX_BODY_BYTES: Long = 5L * 1024 * 1024
     }
 }

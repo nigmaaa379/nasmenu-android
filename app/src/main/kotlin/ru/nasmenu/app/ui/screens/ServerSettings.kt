@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import ru.nasmenu.app.BuildConfig
 import ru.nasmenu.app.env.AppEnvironment
 import ru.nasmenu.app.feature.AppModel
 import ru.nasmenu.app.ui.design.AsyncButton
@@ -45,7 +46,7 @@ fun ServerSettingsSheet(app: AppModel, env: AppEnvironment, onDismiss: () -> Uni
         SText("Нужен HTTPS. HTTP разрешён только в локальной сети — для разработки, когда бот запущен на компьютере рядом.",
             TextRole.CAPTION, color = Theme.colors.inkSoft)
         AsyncButton("Подключиться", action = {
-            when (val checked = ServerAddress.parse(draft)) {
+            when (val checked = ServerAddress.parse(draft, allowPrivateNetwork = BuildConfig.DEBUG)) {
                 is Checked.Bad -> issue = checked.issue.message
                 is Checked.Ok -> {
                     env.serverUrl = checked.value

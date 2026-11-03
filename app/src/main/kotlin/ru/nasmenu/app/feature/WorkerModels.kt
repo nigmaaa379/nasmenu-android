@@ -8,8 +8,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import ru.nasmenu.core.domain.Bookability
 import ru.nasmenu.core.domain.BookingActions
-import ru.nasmenu.core.domain.Validation
 import ru.nasmenu.core.domain.Checked
+import ru.nasmenu.core.domain.Validation
 import ru.nasmenu.core.model.Booking
 import ru.nasmenu.core.model.BookingCancellation
 import ru.nasmenu.core.model.CheckInProof
@@ -20,6 +20,7 @@ import ru.nasmenu.core.model.Role
 import ru.nasmenu.core.model.Rules
 import ru.nasmenu.core.model.Shift
 import ru.nasmenu.core.model.ShiftDetail
+import ru.nasmenu.core.model.TaxInfo
 import ru.nasmenu.core.net.ApiError
 import ru.nasmenu.core.net.BookingScope
 import ru.nasmenu.core.net.SmenaApi
@@ -109,6 +110,10 @@ class ShiftDetailModel(
     private val role: Role?,
     private val rules: Rules,
     private val now: () -> Instant = Instant::now,
+    /** Налоговый статус исполнителя из профиля — берётся при каждом расчёте, чтобы «Проверить снова» сразу открыло запись. */
+    private val tax: () -> TaxInfo? = { null },
+    /** Сервер отказал из-за статуса самозанятого — обновить профиль. */
+    private val onTaxRequired: suspend () -> Unit = {},
 ) {
     var detail: ShiftDetail? by mutableStateOf(preview?.let { ShiftDetail(it, null) })
         private set
@@ -128,7 +133,7 @@ class ShiftDetailModel(
     val bookability: Bookability?
         get() {
             val d = detail ?: return null
-            return Bookability.of(d.shift, d.myBooking, role, rules, now(), Bookability.conflict(d.shift, activeBookings))
+            return Bookability.of(d.shift, d.myBooking, role, rules, now(), Bookability.conflict(d.shift, activeBookings), tax())
         }
 
     suspend fun load() = coroutineScope {
@@ -136,7 +141,7 @@ class ShiftDetailModel(
         errorMessage = null
         try {
             // Свои записи нужны только исполнителю; если запрос не удался, пересечение всё равно проверит сервер.
-            val mine = if (role == Role.WORKER) async { runCatching { api.myBookings(BookingScope.ACTIVE, 50) }.getOrNull() } else null
+            val mine = if (role == Role.WORKER) async { quietly { api.myBookings(BookingScope.ACTIVE, 50) } } else null
             val loaded = attempt({ api.shift(shiftId) }) { errorMessage = it.userMessage }
             if (loaded != null) detail = loaded
             mine?.await()?.let { activeBookings = it }
@@ -150,8 +155,13 @@ class ShiftDetailModel(
         if (isBooking || bookability != Bookability.Available) return null
         isBooking = true
         try {
-            val booking = attempt({ api.book(shiftId) }) { notice = Notice.error(it) }
+            var taxRequired = false
+            val booking = attempt({ api.book(shiftId) }) {
+                taxRequired = (it as? ApiError)?.code == "tax_status_required"
+                notice = Notice.error(it)
+            }
             if (booking == null) {
+                if (taxRequired) onTaxRequired()
                 load()
                 return null
             }
@@ -242,6 +252,17 @@ class MyBookingsModel(
         notice = Notice("Спасибо за оценку!")
     }
 
+    /** Спор по смене: оплата замораживается до решения поддержки. */
+    suspend fun openDispute(booking: Booking, reason: String, comment: String): Boolean {
+        val opened = perform(booking) { api.openDispute(booking.id, reason, comment) } ?: return false
+        apply(booking.copy(record = booking.record.copy(
+            status = opened.bookingStatus, dispute = opened.dispute, escrow = opened.escrow ?: booking.record.escrow,
+            canDispute = opened.canDispute,
+        )))
+        notice = Notice("Спор открыт. Оплата заморожена — поддержка разберётся и сообщит решение в Telegram.", Notice.Style.INFO)
+        return true
+    }
+
     private suspend fun <T> perform(booking: Booking, operation: suspend () -> T): T? {
         if (busyId != null) return null
         busyId = booking.id
@@ -261,63 +282,6 @@ class MyBookingsModel(
             active.sortBy { it.shift.startsAt }
         } else {
             history.add(0, booking)
-        }
-    }
-}
-
-/** Заработок исполнителя и банк для выплат по СБП. */
-class EarningsModel(private val api: SmenaApi, private val onProfileChange: (Me) -> Unit = {}) {
-    var earnings: Earnings? by mutableStateOf(null)
-        private set
-    var isLoading by mutableStateOf(false)
-        private set
-    var errorMessage: String? by mutableStateOf(null)
-        private set
-    var bankDraft by mutableStateOf("")
-    var bankIssue: String? by mutableStateOf(null)
-        private set
-    var isSavingBank by mutableStateOf(false)
-        private set
-    var notice: Notice? by mutableStateOf(null)
-
-    suspend fun load() {
-        isLoading = true
-        errorMessage = null
-        try {
-            val loaded = attempt({ api.earnings() }) { errorMessage = it.userMessage } ?: return
-            earnings = loaded
-            if (bankDraft.isEmpty()) bankDraft = loaded.payoutBank ?: ""
-        } finally {
-            isLoading = false
-        }
-    }
-
-    /** Сохраняет название банка. Пустая строка — убрать банк. */
-    suspend fun saveBank(): Boolean {
-        bankIssue = null
-        val trimmed = bankDraft.trim()
-        var value = ""
-        if (trimmed.isNotEmpty()) {
-            when (val checked = Validation.bankName(trimmed)) {
-                is Checked.Ok -> value = checked.value
-                is Checked.Bad -> {
-                    bankIssue = checked.issue.message
-                    return false
-                }
-            }
-        }
-        isSavingBank = true
-        try {
-            val me = attempt({ api.updateProfile(ProfileUpdate(payoutBank = value)) }) { error ->
-                bankIssue = (error as? ApiError)?.fieldErrors?.get("payout_bank") ?: error.userMessage
-            } ?: return false
-            onProfileChange(me)
-            bankDraft = me.profile?.payoutBank ?: ""
-            earnings = earnings?.copy(payoutBank = me.profile?.payoutBank)
-            notice = Notice(if (value.isEmpty()) "Банк для выплат удалён." else "Банк для выплат сохранён.")
-            return true
-        } finally {
-            isSavingBank = false
         }
     }
 }

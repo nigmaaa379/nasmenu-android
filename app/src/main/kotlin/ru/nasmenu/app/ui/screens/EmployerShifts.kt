@@ -23,12 +23,15 @@ import ru.nasmenu.app.ui.design.SectionHeading
 import ru.nasmenu.app.ui.design.ShiftStatusBadge
 import ru.nasmenu.app.ui.design.SmenaButton
 import ru.nasmenu.app.ui.design.StateMessage
+import ru.nasmenu.app.ui.design.StatusBadge
 import ru.nasmenu.app.ui.design.TitleBlock
 import ru.nasmenu.app.ui.design.cardClickable
 import ru.nasmenu.app.ui.theme.TextRole
 import ru.nasmenu.app.ui.theme.Theme
 import ru.nasmenu.core.domain.Format
 import ru.nasmenu.core.domain.StatusTone
+import ru.nasmenu.core.domain.title
+import ru.nasmenu.core.domain.tone
 import ru.nasmenu.core.model.Shift
 import ru.nasmenu.core.model.ShiftStatus
 import java.time.Instant
@@ -95,6 +98,9 @@ private fun EmployerShiftCard(shift: Shift, now: Instant, showsCode: Boolean, on
         DashedDivider()
         LeaderRow("Записались", "${shift.booked} из${Format.NBSP}${shift.slots}", icon = SIcons.people)
         LeaderRow("Оплата", Format.money(shift.pay), icon = SIcons.ruble)
+        shift.funding?.let { funding ->
+            LeaderRow("Безопасная сделка", icon = SIcons.shield) { StatusBadge(funding.status.title, funding.status.tone) }
+        }
         val code = shift.checkinCode
         if (showsCode && shift.status == ShiftStatus.OPEN && shift.endsAt > now && code != null) {
             LeaderRow("Код прихода", icon = SIcons.number) { MarkedText(code, TextRole.BODY_BOLD) }

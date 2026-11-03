@@ -18,6 +18,9 @@ data class AdminUser(
     val strikes: Int = 0,
     val rating: Double? = null,
     val ratingCount: Int = 0,
+    val tax: TaxInfo? = null,
+    /** Реквизиты компании для проверки; `null` — не заполнены (подтвердить нельзя). */
+    val company: Company? = null,
 )
 
 @Serializable
@@ -54,4 +57,5 @@ data class AdminStats(
     val payoutsPending: Int,
     @kotlinx.serialization.SerialName("payouts_paid_30d") val payoutsPaid30d: Int,
     val workersByRegion: Map<String, Int>,
+    val disputesOpen: Int = 0,
 )

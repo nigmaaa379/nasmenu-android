@@ -34,6 +34,9 @@ data class BookingRecord(
     @Serializable(InstantSerializer::class) val freeCancelUntil: Instant,
     @Serializable(InstantSerializer::class) val rateUntil: Instant,
     val rated: Boolean? = null,
+    val escrow: BookingEscrow? = null,
+    val dispute: Dispute? = null,
+    val canDispute: Boolean = false,
 )
 
 /** Запись исполнителя вместе со сменой и телефоном работодателя (пока запись активна). */
@@ -41,6 +44,8 @@ data class Booking(
     val record: BookingRecord,
     val shift: Shift,
     val employerPhone: String? = null,
+    /** Когда откроются контакты работодателя, если пока скрыты. */
+    val contactsOpenAt: Instant? = null,
 ) {
     val id: Int get() = record.id
     val status: BookingStatus get() = record.status
@@ -63,10 +68,14 @@ sealed interface CheckInProof {
 @Serializable
 data class RosterWorker(
     val name: String,
-    val phone: String,
+    val phone: String = "",
     val rating: Double? = null,
     val ratingCount: Int = 0,
     val strikes: Int = 0,
+    val id: Long? = null,
+    /** Телефон откроется после первой смены, в своей команде или за 2 часа до начала. */
+    val phoneHidden: Boolean = false,
+    val level: LevelCode? = null,
 )
 
 /** Строка состава смены для работодателя. */
@@ -79,6 +88,9 @@ data class RosterEntry(
     @Serializable(InstantSerializer::class) val checkoutAt: Instant? = null,
     val rated: Boolean = false,
     val worker: RosterWorker,
+    val escrow: BookingEscrow? = null,
+    val dispute: Dispute? = null,
+    val canDispute: Boolean = false,
 )
 
 @Serializable
