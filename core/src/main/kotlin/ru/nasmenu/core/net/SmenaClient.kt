@@ -304,6 +304,12 @@ class SmenaClient(
     override suspend fun changeTariff(code: String, points: Int): TariffsState =
         send("POST", "/tariff", body = tariffBody(code, points), ser = TariffsState.serializer())
 
+    override suspend fun setAutopay(enabled: Boolean, methodId: Int?): TariffsState =
+        send("POST", "/tariffs/autopay", body = buildJsonObject {
+            put("enabled", enabled)
+            if (methodId != null) put("method_id", methodId)
+        }, ser = TariffsState.serializer())
+
     override suspend fun quoteShift(draft: ShiftDraft): ShiftQuote =
         send("POST", "/shifts/quote", body = buildJsonObject {
             put("pay", draft.pay)
@@ -401,16 +407,33 @@ class SmenaClient(
 
     // Уведомления и поддержка
 
-    override suspend fun registerDevice(token: String, environment: String, appVersion: String): PushDevice =
+    override suspend fun registerDevice(token: String, environment: String, appVersion: String, provider: String): PushDevice =
         send("POST", "/devices", body = buildJsonObject {
             put("platform", "android")
             put("token", token)
             put("environment", environment)
+            put("provider", provider)
             if (appVersion.isNotBlank()) put("app_version", appVersion.take(40))
         }, ser = PushDevice.serializer())
 
     override suspend fun unregisterDevice(token: String) {
         raw("DELETE", "/devices/${pathEncoded(token)}", reportsUnauthorized = false)
+    }
+
+    /** С сессией — отчёт привязывается к пользователю; без неё (или с истёкшей) уходит анонимно. */
+    override suspend fun reportCrash(report: CrashReport): CrashAck {
+        val body = buildJsonObject {
+            put("platform", report.platform)
+            put("kind", report.kind)
+            put("title", report.title)
+            put("message", report.message)
+            put("stack", report.stack)
+            put("app_version", report.appVersion)
+            put("os_version", report.osVersion)
+            put("device", report.device)
+        }
+        val signedIn = tokens.load()?.isValid(now()) == true
+        return decode(raw("POST", "/crashes", body = body, authorized = signedIn, reportsUnauthorized = false), CrashAck.serializer())
     }
 
     override suspend fun supportTickets(offset: Int, limit: Int): SupportTickets {

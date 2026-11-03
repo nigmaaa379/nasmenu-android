@@ -30,6 +30,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import ru.nasmenu.app.env.AppEnvironment
 import ru.nasmenu.app.feature.AppModel
+import ru.nasmenu.app.feature.PushToken
 import ru.nasmenu.app.ui.design.LocalStaticMaps
 import ru.nasmenu.app.ui.screens.AppRoot
 import ru.nasmenu.app.ui.theme.SmenaTheme
@@ -260,11 +261,11 @@ class ScreensTest {
     fun support() {
         var demoApi: DemoApi? = null
         val demo = { role: Role? -> DemoApi(clock = { now }, registeredAs = role, signedIn = true).also { demoApi = it } }
-        val app = AppModel(DemoApi(clock = { now }, signedIn = true), now = { now }, makeDemoApi = demo, push = { "fcm-test-token" })
+        val app = AppModel(DemoApi(clock = { now }, signedIn = true), now = { now }, makeDemoApi = demo, push = { PushToken("fcm-test-token") })
         runBlocking { app.enterDemo(Role.WORKER) }
         show(app)
         compose.waitUntil(5_000) { demoApi?.devices?.contains("fcm-test-token") == true }
-        assertEquals("fcm-test-token", app.pushToken)
+        assertEquals("fcm-test-token", app.pushToken?.value)
         tab("Профиль")
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("Открыть обращения", ignoreCase = true))
         snap("26_profile_support")
