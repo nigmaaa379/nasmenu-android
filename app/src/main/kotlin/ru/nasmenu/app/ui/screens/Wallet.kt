@@ -114,6 +114,7 @@ fun WalletScreen(state: MainTabsState) {
                         sbpOpen = true
                         scope.launch { model.prepareSbp() }
                     }, onMethod = { methodTarget = it })
+                    instantItems(model, state.app.profile?.level?.instantFree == true, state.app.meta?.pricing)
                 } else {
                     employerItems(wallet, model, onMethod = { methodTarget = it })
                 }
@@ -145,6 +146,23 @@ fun WalletScreen(state: MainTabsState) {
 }
 
 // region Исполнитель
+
+/** «Получить сейчас»: выплаты, которые иначе уйдут через `payout_delay_h` часов. */
+private fun LazyListScope.instantItems(model: WalletModel, free: Boolean, pricing: ru.nasmenu.core.model.PricingInfo?) {
+    if (model.instantPayouts.isEmpty()) return
+    val pct = pricing?.extras?.instantPayoutPct ?: 1.0
+    item(key = "instant-title") { SectionHeading("Можно получить сейчас", Modifier.padding(top = 6.dp)) }
+    items(model.instantPayouts, key = { "instant-${it.id}" }) { payout ->
+        PaperCard {
+            LeaderRow(payout.shift.title, Format.money(payout.amount), icon = SIcons.ruble)
+            payout.availableAt?.let {
+                SText("Без удержаний придёт ${Format.dateTime(it)}.", TextRole.CAPTION, color = Theme.colors.inkSoft)
+            }
+            AsyncButton(ru.nasmenu.core.domain.BusinessText.instantLabel(payout, free, pct), action = { model.takeNow(payout) },
+                kind = ButtonKind.PINK, compact = true, icon = SIcons.speed)
+        }
+    }
+}
 
 private fun LazyListScope.workerItems(wallet: Wallet, model: WalletModel, onSbp: () -> Unit, onMethod: (PaymentMethod) -> Unit) {
     val summary = wallet.summary ?: return
