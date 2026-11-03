@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: write
+
 concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
@@ -26,10 +29,12 @@ jobs:
           gradle-version: 8.11.1
 
       - name: Тесты (логика, демо-API, экраны)
-        run: gradle :core:test :app:testDebugUnitTest --console=plain
+        shell: bash
+        run: set -o pipefail; gradle :core:test :app:testDebugUnitTest --console=plain 2>&1 | tee -a build.log
 
       - name: Lint
-        run: gradle :app:lintDebug --console=plain
+        shell: bash
+        run: set -o pipefail; gradle :app:lintDebug --console=plain 2>&1 | tee -a build.log
 
       - name: Релизная сборка
         env:
@@ -37,13 +42,25 @@ jobs:
           NASMENU_KEYSTORE_PASSWORD: ${{ secrets.NASMENU_KEYSTORE_PASSWORD }}
           NASMENU_KEY_ALIAS: ${{ secrets.NASMENU_KEY_ALIAS }}
           NASMENU_KEY_PASSWORD: ${{ secrets.NASMENU_KEY_PASSWORD }}
-        run: gradle :app:assembleRelease --console=plain
+          NASMENU_MAP_TILE_URL: ${{ secrets.NASMENU_MAP_TILE_URL }}
+          NASMENU_FIREBASE_APP_ID: ${{ secrets.NASMENU_FIREBASE_APP_ID }}
+          NASMENU_FIREBASE_API_KEY: ${{ secrets.NASMENU_FIREBASE_API_KEY }}
+          NASMENU_FIREBASE_PROJECT_ID: ${{ secrets.NASMENU_FIREBASE_PROJECT_ID }}
+          NASMENU_FIREBASE_SENDER_ID: ${{ secrets.NASMENU_FIREBASE_SENDER_ID }}
+        shell: bash
+        run: set -o pipefail; gradle :app:assembleRelease :app:bundleRelease --console=plain 2>&1 | tee -a build.log
 
       - name: APK
         uses: actions/upload-artifact@v4
         with:
           name: nasmenu-release-apk
           path: app/build/outputs/apk/release/*.apk
+
+      - name: AAB для Google Play и RuStore
+        uses: actions/upload-artifact@v4
+        with:
+          name: nasmenu-release-aab
+          path: app/build/outputs/bundle/release/*.aab
 
       - name: Снимки экранов
         if: always()
@@ -61,3 +78,17 @@ jobs:
           path: |
             app/build/reports
             core/build/reports
+
+      # Хвост лога сборки в ветку ci-logs-android: причину падения видно без скачивания артефактов.
+      - name: Лог падения
+        if: failure()
+        shell: bash
+        run: |
+          tail -n 400 build.log > /tmp/build-tail.log || echo "лога нет" > /tmp/build-tail.log
+          grep -h -A3 -E "^e: |error:|FAILED|Lint found" build.log | head -n 200 > /tmp/errors.log || true
+          git config user.name "ci" && git config user.email "ci@users.noreply.github.com"
+          git fetch origin ci-logs-android || true
+          git checkout --orphan ci-logs-tmp && git rm -rq --cached . && git clean -fdq -e build.log
+          mkdir -p logs && cp /tmp/build-tail.log logs/build-tail.log && cp /tmp/errors.log logs/errors.log
+          echo "${{ github.ref_name }} ${{ github.sha }} run ${{ github.run_id }}" > logs/RUN.txt
+          git add logs && git commit -qm "CI log ${{ github.sha }}" && git push -f origin HEAD:ci-logs-android

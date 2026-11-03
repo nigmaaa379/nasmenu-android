@@ -3,10 +3,17 @@ package ru.nasmenu.app.feature
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import ru.nasmenu.core.domain.AuthRedirect
+import ru.nasmenu.core.domain.SafeLinks
+import ru.nasmenu.core.model.AuthMethod
+import ru.nasmenu.core.model.Identity
+import ru.nasmenu.core.model.LoginPoll
 import ru.nasmenu.core.model.Me
+import ru.nasmenu.core.model.OAuthStart
 import ru.nasmenu.core.model.Meta
 import ru.nasmenu.core.model.Profile
 import ru.nasmenu.core.model.ProfileUpdate
+import ru.nasmenu.core.model.PushProvider
 import ru.nasmenu.core.model.Role
 import ru.nasmenu.core.model.Rules
 import ru.nasmenu.core.net.ApiError
@@ -15,12 +22,27 @@ import ru.nasmenu.core.net.userMessage
 import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
 
+/** Токен пушей и через кого он выдан: FCM (сервисы Google) или RuStore Push (телефоны без Google). */
+data class PushToken(val value: String, val provider: String = PushProvider.FCM)
+
+/** Токен пушей устройства от предпочтительного провайдера; `null` — пуши не настроены или недоступны. */
+fun interface PushTokens {
+    suspend fun token(): PushToken?
+}
+
 /** Корневое состояние: какой экран показывать, текущий пользователь, справочники, демо-режим. */
 class AppModel(
     api: SmenaApi,
     val now: () -> Instant = Instant::now,
     private val makeDemoApi: (Role?) -> SmenaApi,
+    /** Отладочная сборка: страница входа провайдера может быть на тестовом сервере. */
+    private val allowAnyOAuthHost: Boolean = false,
+    private val push: PushTokens? = null,
+    private val appVersion: String = "",
 ) {
+    /** Вход через браузер (Яндекс ID, VK ID), который ждёт возврата `nasmenu://auth`. */
+    data class PendingOAuth(val method: AuthMethod, val start: OAuthStart, val linking: Boolean)
+
     sealed interface Phase {
         data object Launching : Phase
         data object SignedOut : Phase
@@ -43,9 +65,20 @@ class AppModel(
 
     private var liveApi: SmenaApi = api
 
+    var pendingOAuth: PendingOAuth? by mutableStateOf(null)
+        private set
+    /** Идёт обмен кода после возврата из браузера. */
+    var isFinishingOAuth by mutableStateOf(false)
+        private set
+
     val profile: Profile? get() = me?.profile
     val role: Role? get() = profile?.role
     val rules: Rules get() = meta?.rules ?: Rules()
+
+    /** Способы входа, которые сервер включил и которые есть в Android-приложении (Apple — только iOS). */
+    val authMethods: List<AuthMethod>
+        get() = (meta?.auth?.available ?: listOf(AuthMethod.TELEGRAM))
+            .filter { it != AuthMethod.APPLE && (it != AuthMethod.TELEGRAM || !meta?.botUsername.isNullOrEmpty()) }
 
     /** Запуск: справочники, затем проверка сохранённой сессии. */
     suspend fun start() {
@@ -75,13 +108,82 @@ class AppModel(
             } else {
                 phase = Phase.Failed(e.userMessage)
             }
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             phase = Phase.Failed(e.userMessage)
         }
     }
 
-    /** Вход подтверждён в боте. */
+    /** Вход подтверждён (бот, код, Яндекс ID, VK ID). */
     suspend fun didSignIn() = loadMe()
+
+    /**
+     * Начать вход или привязку через Яндекс ID / VK ID. Возвращает адрес страницы провайдера,
+     * которую нужно открыть в браузере; `null` — ошибка уже показана уведомлением.
+     */
+    suspend fun beginOAuth(method: AuthMethod, linking: Boolean = false): String? {
+        if (!method.isOAuth) return null
+        val start = attempt({ if (linking) api.linkOAuth(method.wire) else api.startOAuth(method.wire) }) {
+            notice = Notice.error(it)
+        } ?: return null
+        if (!SafeLinks.isOAuthUrl(start.authorizeUrl, allowAnyHost = allowAnyOAuthHost)) {
+            notice = Notice("Сервер вернул некорректную ссылку для входа. Проверьте адрес сервера.", Notice.Style.ERROR)
+            return null
+        }
+        pendingOAuth = PendingOAuth(method, start, linking)
+        return start.authorizeUrl
+    }
+
+    fun cancelOAuth() {
+        pendingOAuth = null
+    }
+
+    /** Возврат из браузера: `nasmenu://auth?login=…&code=…`. Чужие и устаревшие возвраты игнорируются. */
+    suspend fun handleAuthRedirect(raw: String?) {
+        val redirect = AuthRedirect.parse(raw) ?: return
+        val pending = pendingOAuth
+        if (pending == null || pending.start.id != redirect.loginId) {
+            notice = Notice("Вход устарел — начните заново.", Notice.Style.INFO)
+            return
+        }
+        pendingOAuth = null
+        val title = pending.method.title
+        if (redirect.code == null) {
+            notice = when (redirect.error) {
+                "cancelled" -> Notice("Вход через $title отменён.", Notice.Style.INFO)
+                "expired" -> Notice("Время на вход вышло — попробуйте ещё раз.", Notice.Style.INFO)
+                else -> Notice("Не удалось войти через $title. Попробуйте ещё раз или выберите другой способ.", Notice.Style.ERROR)
+            }
+            return
+        }
+        isFinishingOAuth = true
+        try {
+            when (val result = attempt({ api.pollLogin(pending.start.id, pending.start.secret, redirect.code) }) {
+                notice = Notice.error(it)
+            }) {
+                is LoginPoll.Approved -> didSignIn()
+                is LoginPoll.Linked -> didLink(result.identity)
+                LoginPoll.Pending -> notice = Notice("Вход не завершён — попробуйте ещё раз.", Notice.Style.INFO)
+                null -> Unit
+            }
+        } finally {
+            isFinishingOAuth = false
+        }
+    }
+
+    /** Новый способ входа привязан: обновить профиль и сообщить. */
+    suspend fun didLink(identity: Identity) {
+        quietly { api.me() }?.let { me = it }
+        val title = identity.title.ifEmpty { AuthMethod.of(identity.provider)?.title ?: identity.provider }
+        notice = Notice("$title привязан — теперь можно входить и так.")
+    }
+
+    /** Отвязать способ входа. */
+    suspend fun unlink(identity: Identity): Boolean {
+        attempt({ api.unlinkIdentity(identity.id) }) { notice = Notice.error(it) } ?: return false
+        quietly { api.me() }?.let { me = it }
+        notice = Notice("${identity.title.ifEmpty { identity.provider }} отвязан.", Notice.Style.INFO)
+        return true
+    }
 
     fun didRegister(me: Me) {
         this.me = me
@@ -99,10 +201,25 @@ class AppModel(
         this.me = me
     }
 
+    /** Пользователь отложил оферту: лист не показывается сам до следующего запуска. */
+    var offerPostponed by mutableStateOf(false)
+
+    /** Показать лист принятия оферты: сервер требует её, а пользователь ещё не принял и не отложил. */
+    val offerPrompt: Boolean get() = me?.offer?.needsAcceptance == true && !offerPostponed
+
+    /** Принять текущую редакцию оферты. `true` — принята. */
+    suspend fun acceptOffer(): Boolean {
+        val offer = me?.offer ?: return false
+        val result = attempt({ api.acceptOffer(offer.version) }) { notice = Notice.error(it) } ?: return false
+        me = me?.copy(offer = result.offer)
+        notice = Notice("Оферта принята — документ в разделе «Документы».")
+        return true
+    }
+
     /** Тихо обновить профиль (штрафы, рейтинг, блокировка) — без смены экрана при ошибке сети. */
     suspend fun refreshMe() {
         if (phase != Phase.Ready) return
-        val current = runCatching { api.me() }.getOrNull() ?: return
+        val current = quietly { api.me() } ?: return
         me = current
     }
 
@@ -113,9 +230,52 @@ class AppModel(
         return updated != null
     }
 
+    /** Проверить статус самозанятого снова; [inn] — исправленный ИНН. Ошибку — уведомлением. */
+    suspend fun checkTax(inn: String? = null): Boolean {
+        val updated = attempt({ api.checkTaxStatus(inn) }) { notice = Notice.error(it) } ?: return false
+        me = updated
+        val tax = updated.profile?.tax
+        notice = when {
+            tax == null -> null
+            tax.canBook -> Notice("Статус подтверждён — можно брать смены.")
+            tax.isChecking -> Notice("ФНС пока не ответила — проверим ещё раз автоматически.", Notice.Style.INFO)
+            else -> Notice("По данным ФНС статус не найден.", Notice.Style.INFO)
+        }
+        return true
+    }
+
+    /** Токен, на который сервер шлёт пуши этого аккаунта. */
+    var pushToken: PushToken? by mutableStateOf(null)
+        private set
+
+    /**
+     * Сообщить серверу токен пушей: после входа, при каждом запуске и когда FCM или RuStore выдали новый токен ([token]).
+     * Пуши идут через одного провайдера: если на телефоне есть и Google, и RuStore, токен второго не регистрируется.
+     * Ошибки не показываются — без пушей приложение работает как обычно.
+     */
+    suspend fun registerPush(token: PushToken? = null) {
+        if (phase != Phase.Ready && phase != Phase.Registration) return
+        val current = pushToken
+        val value = when {
+            token != null && current != null -> if (token.provider == current.provider) token else return
+            else -> quietly { push?.token() }?.let { preferred ->
+                if (token != null && token.provider == preferred.provider) token else preferred
+            }
+        } ?: return
+        val device = quietly { api.registerDevice(value.value, "production", appVersion, value.provider) } ?: return
+        pushToken = value.takeIf { device.platform.isNotEmpty() }
+    }
+
+    /** Пришёл пуш, пока приложение открыто: обновить счётчики (ответ поддержки, акты на подпись). */
+    suspend fun pushReceived() = refreshMe()
+
     suspend fun signOut() {
+        // Пуши этого аккаунта на устройство больше не нужны (сервер забудет токен и при отзыве сессии).
+        pushToken?.let { token -> quietly { api.unregisterDevice(token.value) } }
+        pushToken = null
         api.logout()
         me = null
+        pendingOAuth = null
         if (isDemo) {
             api = liveApi
             isDemo = false
@@ -128,6 +288,7 @@ class AppModel(
 
     suspend fun deleteAccount(): Boolean {
         attempt({ api.deleteAccount() }) { notice = Notice.error(it) } ?: return false
+        pushToken = null // сервер уже удалил устройства вместе с аккаунтом
         signOut()
         notice = Notice("Аккаунт и персональные данные удалены.", Notice.Style.INFO)
         return true
@@ -139,7 +300,7 @@ class AppModel(
         isDemo = true
         meta = null
         phase = Phase.Launching
-        runCatching { api.pollLogin("demo", "demo") }
+        quietly { api.pollLogin("demo", "demo") }
         if (!loadMeta()) return
         loadMe()
     }
@@ -151,6 +312,7 @@ class AppModel(
         this.api = api
         isDemo = false
         me = null
+        pendingOAuth = null
         meta = null
         start()
     }

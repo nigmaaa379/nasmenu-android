@@ -34,17 +34,35 @@ class LocationProvider(
     companion object {
         const val DENIED = "Нет доступа к геопозиции. Разрешите его в Настройках или отметьтесь кодом от работодателя."
         const val FAILED = "Не удалось определить геопозицию. Выйдите на открытое место или введите код."
+        const val MOCKED = "Включены фиктивные геоданные. Отключите их в настройках разработчика или отметьтесь кодом от работодателя."
+        const val INACCURATE = "Геопозиция определена слишком неточно. Выйдите на открытое место или введите код."
         private val FRESH = Duration.ofMinutes(2)
+        /** Точка с погрешностью больше этой не годится для отметки у объекта. */
+        const val MAX_ACCURACY_M = 200f
+
+        /** Точка из приложения подмены геопозиции (настройки разработчика). */
+        fun isMock(location: Location): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            location.isMock
+        } else {
+            @Suppress("DEPRECATION") location.isFromMockProvider
+        }
     }
 
     private fun granted(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
-    /** Текущая точка (широта, долгота). Бросает [LocationException]. */
-    suspend fun current(): Pair<Double, Double> {
+    /**
+     * Текущая точка (широта, долгота). Бросает [LocationException].
+     * [verified] — для отметки прихода: подменённые и слишком неточные точки отклоняются.
+     * Для адреса смены (работодатель ставит точку сам) достаточно `false`.
+     */
+    suspend fun current(verified: Boolean = true): Pair<Double, Double> {
         if (!granted() && !requestPermission()) throw LocationException(DENIED)
         val location = withTimeoutOrNull(15_000) { fix() } ?: throw LocationException(FAILED)
+        // Окончательная проверка — на сервере (расстояние до объекта); здесь отсекаем очевидную подмену.
+        if (verified && isMock(location)) throw LocationException(MOCKED)
+        if (verified && (!location.hasAccuracy() || location.accuracy > MAX_ACCURACY_M)) throw LocationException(INACCURATE)
         return location.latitude to location.longitude
     }
 
@@ -55,7 +73,7 @@ class LocationProvider(
             .filter { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
         if (providers.isEmpty()) return null
         val recent = providers.mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
-            .filter { System.currentTimeMillis() - it.time < FRESH.toMillis() }
+            .filter { System.currentTimeMillis() - it.time < FRESH.toMillis() && !isMock(it) && it.hasAccuracy() && it.accuracy <= MAX_ACCURACY_M }
             .minByOrNull { it.accuracy }
         if (recent != null) return recent
         val provider = if (LocationManager.NETWORK_PROVIDER in providers) LocationManager.NETWORK_PROVIDER else providers.first()
@@ -63,7 +81,7 @@ class LocationProvider(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val signal = CancellationSignal()
                 cont.invokeOnCancellation { signal.cancel() }
-                manager.getCurrentLocation(provider, signal, context.mainExecutor) { cont.resume(it) }
+                manager.getCurrentLocation(provider, signal, context.mainExecutor) { if (cont.isActive) cont.resume(it) }
             } else {
                 @Suppress("DEPRECATION")
                 val listener = object : android.location.LocationListener {
@@ -95,9 +113,11 @@ fun rememberLocationProvider(): LocationProvider {
     }
     return remember(context) {
         LocationProvider(context) {
-            val deferred = CompletableDeferred<Boolean>()
-            pending[0] = deferred
-            launcher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            // Повторный запрос, пока системный диалог открыт, ждёт тот же ответ, а не теряет первый.
+            val deferred = pending[0] ?: CompletableDeferred<Boolean>().also {
+                pending[0] = it
+                launcher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            }
             deferred.await()
         }
     }

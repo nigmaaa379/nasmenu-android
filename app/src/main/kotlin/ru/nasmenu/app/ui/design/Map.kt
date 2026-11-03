@@ -27,12 +27,17 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapEventsReceiver
+import org.osmdroid.tileprovider.tilesource.ITileSource
+import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.MapTileIndex
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.CopyrightOverlay
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
+import ru.nasmenu.app.BuildConfig
 import ru.nasmenu.app.R
 import ru.nasmenu.app.ui.theme.Theme
 import java.io.File
@@ -54,6 +59,27 @@ object MapSupport {
             config.osmdroidBasePath = base
             config.osmdroidTileCache = File(base, "tiles")
             configured = true
+        }
+    }
+}
+
+/**
+ * Источник плиток по шаблону `https://…/{z}/{x}/{y}.png?key=…` (MapTiler, Яндекс и др.).
+ * Публичные плитки OpenStreetMap не рассчитаны на нагрузку приложений, поэтому для выпуска
+ * задаётся свой провайдер через `NASMENU_MAP_TILE_URL`; без него — OpenStreetMap.
+ */
+class TemplateTileSource(private val template: String, attribution: String) :
+    OnlineTileSourceBase("nasmenu-tiles", 1, 19, 256, ".png", arrayOf(template), attribution) {
+    override fun getTileURLString(pMapTileIndex: Long): String = template
+        .replace("{z}", MapTileIndex.getZoom(pMapTileIndex).toString())
+        .replace("{x}", MapTileIndex.getX(pMapTileIndex).toString())
+        .replace("{y}", MapTileIndex.getY(pMapTileIndex).toString())
+
+    companion object {
+        fun fromBuildConfig(): ITileSource {
+            val template = BuildConfig.MAP_TILE_URL
+            val valid = template.startsWith("https://") && listOf("{z}", "{x}", "{y}").all { it in template }
+            return if (valid) TemplateTileSource(template, BuildConfig.MAP_ATTRIBUTION) else TileSourceFactory.MAPNIK
         }
     }
 }
@@ -94,7 +120,7 @@ fun PinMap(
         factory = { ctx ->
             MapSupport.configure(ctx)
             MapView(ctx).apply {
-                setTileSource(TileSourceFactory.MAPNIK)
+                setTileSource(TemplateTileSource.fromBuildConfig())
                 zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
                 isTilesScaledToDpi = true
                 setMultiTouchControls(onPick != null)
@@ -108,6 +134,8 @@ fun PinMap(
                     setOnMarkerClickListener { _, _ -> true }
                 }
                 overlays.add(marker)
+                // Подпись правообладателя данных карты (требование OpenStreetMap и коммерческих провайдеров).
+                overlays.add(CopyrightOverlay(ctx).apply { setTextSize(9) })
                 if (onPick != null) {
                     overlays.add(0, MapEventsOverlay(object : MapEventsReceiver {
                         override fun singleTapConfirmedHelper(p: GeoPoint): Boolean {

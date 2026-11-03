@@ -1,5 +1,10 @@
 package ru.nasmenu.app.ui.screens
 
+import ru.nasmenu.app.ui.design.DashedDivider
+import ru.nasmenu.app.ui.design.DoubleRule
+import ru.nasmenu.app.ui.design.ReceiptTotal
+import ru.nasmenu.app.ui.design.ToggleRow
+import ru.nasmenu.core.domain.BusinessText
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -66,7 +71,7 @@ import ru.nasmenu.core.model.FundingStatus
 fun ShiftFormScreen(state: MainTabsState) {
     val app = state.app
     val meta = app.meta ?: return
-    val model = remember { ShiftFormModel(app.api, meta, app.profile?.city ?: "", app.now) }
+    val model = remember { ShiftFormModel(app.api, meta, app.profile?.city ?: "", app.now, app.profile?.tariff) }
     var payText by remember { mutableStateOf(model.pay.toString()) }
     var confirmClose by remember { mutableStateOf(false) }
     var camera by remember { mutableIntStateOf(0) }
@@ -132,7 +137,7 @@ fun ShiftFormScreen(state: MainTabsState) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         AsyncButton("Я здесь", action = {
                             try {
-                                val (lat, lon) = location.current()
+                                val (lat, lon) = location.current(verified = false)
                                 model.lat = lat
                                 model.lon = lon
                                 locationIssue = null
@@ -176,11 +181,15 @@ fun ShiftFormScreen(state: MainTabsState) {
                 }
             }
         }
+        if (model.tariffsEnabled) {
+            item { PriceCard(model) }
+        }
         if (model.needsPrepayment) {
             item {
                 InfoNote(
                     "Безопасная сделка: смену нужно оплатить заранее — ${Format.money(model.prepaymentTotal)} " +
-                        "(${Format.money(model.pay)} × ${Format.count(model.slots, "место", "места", "мест")}). " +
+                        "(${Format.money(model.pay)} × ${Format.count(model.slots, "место", "места", "мест")}" +
+                        (if (model.tariffsEnabled) " и услуги сервиса" else "") + "). " +
                         "Деньги хранятся у платёжного партнёра и уходят исполнителю по СБП только после подтверждения смены. " +
                         "Не пригодившееся вернётся вам.",
                     icon = SIcons.shield, tone = StatusTone.ACCENT,
@@ -253,6 +262,52 @@ private fun CategoryField(model: ShiftFormModel) {
                     )
                 }
             }
+        }
+    }
+}
+
+/** Опции смены и расшифровка цены по тарифу компании — те же формулы, что на сервере. */
+@Composable
+private fun PriceCard(model: ShiftFormModel) {
+    val b = model.breakdown
+    val rates = model.rates
+    val extras = model.meta.pricing.extras
+    val tariffTitle = model.tariff?.title ?: model.meta.pricing.tariff(null)?.title ?: "Старт"
+    ReceiptCard {
+        ReceiptTitle("Опции и цена")
+        OptionToggle("Гарантия выхода", if (model.guaranteeIncluded) "Входит в тариф «$tariffTitle»: замена или возврат денег"
+            else "+${BusinessText.percent(rates.guaranteePct)} — найдём замену или вернём деньги за невыход",
+            checked = model.guarantee || model.guaranteeIncluded, enabled = !model.guaranteeIncluded) { model.guarantee = it }
+        OptionToggle("Срочно", "+${Format.money(extras.urgentFee)} — наверх ленты и рассылка сразу", model.urgent) { model.urgent = it }
+        OptionToggle("Страховка от несчастного случая", "${Format.money(extras.insuranceFee)} за человека на смену", model.insurance) {
+            model.insurance = it
+        }
+        OptionToggle("Только своей команде", "Комиссия ${BusinessText.percent(rates.teamPct)} вместо ${BusinessText.percent(rates.newPct)}; " +
+            "увидят только исполнители из команды", model.teamOnly) { model.teamOnly = it }
+        DashedDivider()
+        LeaderRow("Выплаты исполнителям", Format.money(b.amount), icon = SIcons.people)
+        LeaderRow("Комиссия ${BusinessText.percent(b.commissionPct)}", Format.money(b.commission), icon = SIcons.ruble)
+        if (b.guarantee > 0) LeaderRow("Гарантия выхода", Format.money(b.guarantee), icon = SIcons.shield)
+        if (b.urgent > 0) LeaderRow("Срочно", Format.money(b.urgent), icon = SIcons.speed)
+        if (b.insurance > 0) LeaderRow("Страховка", Format.money(b.insurance), icon = SIcons.verified)
+        if (b.vat > 0) LeaderRow("НДС ${BusinessText.percent(rates.vatPct)} на услуги", Format.money(b.vat))
+        DoubleRule()
+        ReceiptTotal("Итого", Format.money(b.total))
+        SText(
+            if (model.teamOnly) "Тариф «$tariffTitle». Смену увидят и возьмут только исполнители вашей команды."
+            else "Тариф «$tariffTitle». В резерв — по ставке новой пары; за исполнителей из своей команды спишется " +
+                "${BusinessText.percent(rates.teamPct)}, разница вернётся после смены. Никто не вышел — услуги не оплачиваются.",
+            TextRole.CAPTION, color = Theme.colors.inkSoft,
+        )
+    }
+}
+
+@Composable
+private fun OptionToggle(title: String, hint: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    ToggleRow(checked, onChange = { if (enabled) onChange(it) }) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            SText(title, TextRole.CALLOUT, color = Theme.colors.ink)
+            SText(hint, TextRole.CAPTION, color = Theme.colors.inkSoft)
         }
     }
 }

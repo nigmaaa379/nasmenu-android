@@ -33,6 +33,22 @@ abstract class DecodeFonts : DefaultTask() {
     }
 }
 
+/** Значение из `-Pимя=…`, `gradle.properties` или переменной окружения; кавычки экранируются для BuildConfig. */
+fun buildSetting(property: String, env: String, default: String = ""): String =
+    (providers.gradleProperty(property).orNull ?: System.getenv(env))?.takeIf { it.isNotBlank() } ?: default
+
+fun quoted(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+/**
+ * RuStore Push для телефонов без сервисов Google: SDK подключается флагом `-Pnasmenu.rustorePush=true`
+ * (`NASMENU_RUSTORE_PUSH=true`) с ID проекта из консоли RuStore. Без флага — заглушка, пуши только через FCM.
+ */
+val rustorePush = buildSetting("nasmenu.rustorePush", "NASMENU_RUSTORE_PUSH", "false") == "true"
+val rustoreProjectId = buildSetting("nasmenu.rustoreProjectId", "NASMENU_RUSTORE_PROJECT_ID")
+if (rustorePush && rustoreProjectId.isBlank()) {
+    throw GradleException("RuStore Push: укажите ID проекта -Pnasmenu.rustoreProjectId=… или NASMENU_RUSTORE_PROJECT_ID (docs/PUSH.md).")
+}
+
 val decodeFonts = tasks.register<DecodeFonts>("decodeFonts") {
     source.set(layout.projectDirectory.dir("src/main/fonts"))
     outputDir.set(layout.buildDirectory.dir("generated/fonts/res"))
@@ -46,9 +62,30 @@ android {
         applicationId = "ru.nasmenu.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.0"
+        // В CI номер сборки задаёт релизный workflow (NASMENU_VERSION_CODE), он растёт с каждой выкладкой.
+        versionCode = buildSetting("nasmenu.versionCode", "NASMENU_VERSION_CODE", "2").toInt()
+        versionName = buildSetting("nasmenu.versionName", "NASMENU_VERSION_NAME", "1.0.0")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Плитки карты: шаблон URL с {z}/{x}/{y} (например, MapTiler с ключом). Пусто — плитки OpenStreetMap.
+        buildConfigField("String", "MAP_TILE_URL", quoted(buildSetting("nasmenu.mapTileUrl", "NASMENU_MAP_TILE_URL")))
+        buildConfigField(
+            "String", "MAP_ATTRIBUTION",
+            quoted(buildSetting("nasmenu.mapAttribution", "NASMENU_MAP_ATTRIBUTION", "© OpenStreetMap contributors")),
+        )
+        // Пуши (FCM): параметры приложения из консоли Firebase. Пусто — приложение работает без пушей (docs/PUSH.md).
+        buildConfigField("String", "FIREBASE_APP_ID", quoted(buildSetting("nasmenu.firebaseAppId", "NASMENU_FIREBASE_APP_ID")))
+        buildConfigField("String", "FIREBASE_API_KEY", quoted(buildSetting("nasmenu.firebaseApiKey", "NASMENU_FIREBASE_API_KEY")))
+        buildConfigField("String", "FIREBASE_PROJECT_ID", quoted(buildSetting("nasmenu.firebaseProjectId", "NASMENU_FIREBASE_PROJECT_ID")))
+        buildConfigField("String", "FIREBASE_SENDER_ID", quoted(buildSetting("nasmenu.firebaseSenderId", "NASMENU_FIREBASE_SENDER_ID")))
+        // Сервис RuStore Push в манифесте включён только в сборке с SDK.
+        manifestPlaceholders["rustorePush"] = rustorePush.toString()
+        manifestPlaceholders["rustoreProjectId"] = rustoreProjectId
+    }
+
+    sourceSets {
+        getByName("main") {
+            java.srcDir(if (rustorePush) "src/rustore/kotlin" else "src/rustoreStub/kotlin")
+        }
     }
 
     signingConfigs {
@@ -147,6 +184,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.security.crypto)
     implementation(libs.osmdroid)
+    implementation(libs.firebase.messaging)
+    if (rustorePush) implementation(libs.rustore.pushclient)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)

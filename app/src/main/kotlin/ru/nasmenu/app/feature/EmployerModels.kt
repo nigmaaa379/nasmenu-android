@@ -1,5 +1,8 @@
 package ru.nasmenu.app.feature
 
+import ru.nasmenu.core.domain.Pricing
+import ru.nasmenu.core.model.PriceBreakdown
+import ru.nasmenu.core.model.Subscription
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -7,7 +10,10 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import ru.nasmenu.app.BuildConfig
 import ru.nasmenu.core.domain.Format
+import ru.nasmenu.core.domain.FundingOption
+import ru.nasmenu.core.domain.SafeLinks
 import ru.nasmenu.core.domain.MoscowTime
 import ru.nasmenu.core.domain.RosterActions
 import ru.nasmenu.core.domain.canBeCancelledByOwner
@@ -20,6 +26,7 @@ import ru.nasmenu.core.model.EscrowRules
 import ru.nasmenu.core.model.EscrowStatus
 import ru.nasmenu.core.model.Funding
 import ru.nasmenu.core.model.FundingState
+import ru.nasmenu.core.model.FundingSource
 import ru.nasmenu.core.model.FundingStatus
 import ru.nasmenu.core.model.Meta
 import ru.nasmenu.core.model.RosterEntry
@@ -27,6 +34,8 @@ import ru.nasmenu.core.model.Rules
 import ru.nasmenu.core.model.Shift
 import ru.nasmenu.core.model.ShiftCancellation
 import ru.nasmenu.core.model.ShiftDraft
+import ru.nasmenu.core.model.Wallet
+import ru.nasmenu.core.model.WalletMeta
 import ru.nasmenu.core.net.SmenaApi
 import ru.nasmenu.core.net.userMessage
 import java.time.Duration
@@ -80,6 +89,8 @@ class ShiftFormModel(
     val meta: Meta,
     city: String,
     private val now: () -> Instant = Instant::now,
+    /** Тариф компании из профиля: ставки комиссии и опций. */
+    val tariff: Subscription? = null,
 ) {
     var title by mutableStateOf("")
     var category by mutableStateOf(meta.categories.firstOrNull()?.code ?: "")
@@ -100,6 +111,14 @@ class ShiftFormModel(
     var pay by mutableStateOf(2500)
     var slots by mutableStateOf(1)
     var description by mutableStateOf("")
+    /** Гарантия выхода: замена или возврат денег, если исполнитель не пришёл. */
+    var guarantee by mutableStateOf(false)
+    /** «Срочно»: смена поднята в ленте и разослана сразу. */
+    var urgent by mutableStateOf(false)
+    /** Страховка от несчастного случая для каждого исполнителя. */
+    var insurance by mutableStateOf(false)
+    /** Только своей команде — по ставке команды. */
+    var teamOnly by mutableStateOf(false)
     var showIssues by mutableStateOf(false)
         private set
     var isSubmitting by mutableStateOf(false)
@@ -118,9 +137,21 @@ class ShiftFormModel(
         endsAt = tomorrow.plusHours(17).toInstant()
     }
 
+    /** Тарифы и опции включены на сервере (иначе — одна комиссия `escrow.fee_pct`). */
+    val tariffsEnabled: Boolean get() = meta.pricing.enabled
+    val rates: Pricing.Rates
+        get() = if (tariffsEnabled) Pricing.rates(meta.pricing, tariff) else Pricing.flat(meta.escrow.feePct)
+    /** На тарифе «Сеть» гарантия входит в тариф. */
+    val guaranteeIncluded: Boolean get() = tariffsEnabled && rates.guaranteeIncluded
+    /** Цена смены: выплаты, комиссия по ставке новой пары (или команды), опции, НДС. */
+    val breakdown: PriceBreakdown
+        get() = Pricing.quote(pay, slots, guarantee || guaranteeIncluded, urgent, insurance, teamOnly, rates)
+
     val draft: ShiftDraft
         get() = ShiftDraft(title = title, category = category, city = city, address = address, lat = lat, lon = lon,
-            startsAt = startsAt, endsAt = endsAt, pay = pay, slots = slots, description = description)
+            startsAt = startsAt, endsAt = endsAt, pay = pay, slots = slots, description = description,
+            guarantee = tariffsEnabled && (guarantee || guaranteeIncluded), urgent = tariffsEnabled && urgent,
+            insurance = tariffsEnabled && insurance, audience = if (teamOnly) "team" else "all")
 
     val issues: Map<String, String> get() = if (showIssues) draft.issues(meta, now()) else emptyMap()
 
@@ -131,6 +162,7 @@ class ShiftFormModel(
     /** Сколько внести за смену: оплата × места + комиссия сервиса. */
     val prepaymentTotal: Int
         get() {
+            if (tariffsEnabled) return breakdown.total
             val amount = pay * slots
             return amount + (amount * meta.escrow.feePct / 100.0).roundToInt()
         }
@@ -175,6 +207,7 @@ class RosterModel(
     private val rules: Rules,
     private val now: () -> Instant = Instant::now,
     private val escrow: EscrowRules = EscrowRules(),
+    private val walletMeta: WalletMeta = WalletMeta(),
 ) {
     /** Через сколько часов после конца смены оплата уходит исполнителю без подтверждения. */
     val autoReleaseH: Int get() = escrow.autoReleaseH
@@ -224,6 +257,7 @@ class RosterModel(
             shift = loaded.first.shift
             entries.clear()
             entries.addAll(loaded.second)
+            if (wallet == null) loadWallet()
         } finally {
             isLoading = false
             hasLoaded = true
@@ -252,20 +286,63 @@ class RosterModel(
         return true
     }
 
-    /** Создать оплату смены. Ссылку на страницу оплаты экран откроет в браузере. */
-    suspend fun startFunding() {
+    /** Кошелёк компании: сохранённые карты и баланс для оплаты смены. `null` — только страница оплаты. */
+    var wallet: Wallet? by mutableStateOf(null)
+        private set
+    /** Выбранный способ оплаты ([FundingOption.key]); `null` — предложенный по умолчанию. */
+    var selectedKey: String? by mutableStateOf(null)
+
+    val fundingOptions: List<FundingOption>
+        get() = funding?.let { FundingOption.of(it, wallet) } ?: emptyList()
+
+    val selectedOption: FundingOption?
+        get() = fundingOptions.firstOrNull { it.key == selectedKey && it.enabled } ?: FundingOption.preferred(fundingOptions, wallet)
+
+    /** Тихо подгружает кошелёк, если смену ещё не оплатили и на сервере включены карты или пополнение. */
+    suspend fun loadWallet() {
+        if (!(walletMeta.cards || walletMeta.topups) || funding?.status != FundingStatus.UNFUNDED) return
+        wallet = quietly { api.wallet() }
+    }
+
+    /** Создать оплату смены выбранным способом. Ссылку на страницу оплаты экран откроет в браузере. */
+    suspend fun startFunding(option: FundingOption? = selectedOption) {
         if (isFunding) return
         isFunding = true
         try {
-            val state = attempt({ api.startFunding(shift.id) }) { notice = Notice.error(it) } ?: return
+            val source = option?.source ?: FundingSource.CHECKOUT
+            val state = attempt({ api.startFunding(shift.id, source, option?.methodId) }) { error ->
+                notice = Notice.error(error)
+            } ?: return
             apply(state)
             when (state.funding.status) {
-                FundingStatus.PENDING -> paymentUrl = state.funding.confirmationUrl
-                FundingStatus.FUNDED -> notice = Notice("Смена оплачена — теперь её видят исполнители.")
+                FundingStatus.PENDING -> openPayment(state.funding.confirmationUrl)
+                FundingStatus.FUNDED -> {
+                    notice = Notice(when (source) {
+                        FundingSource.BALANCE -> "Оплачено с баланса компании — смену видят исполнители."
+                        FundingSource.CARD -> "Оплачено картой${option?.title?.let { " $it" }.orEmpty()} — смену видят исполнители."
+                        FundingSource.CHECKOUT -> "Смена оплачена — теперь её видят исполнители."
+                    })
+                    wallet = null
+                }
                 else -> Unit
             }
         } finally {
             isFunding = false
+        }
+    }
+
+    /** Вернуться на страницу оплаты, начатой раньше (её ссылка уже есть в статусе). */
+    suspend fun continuePayment() {
+        val url = funding?.confirmationUrl
+        if (url != null && funding?.status == FundingStatus.PENDING) openPayment(url) else startFunding(fundingOptions.firstOrNull())
+    }
+
+    private fun openPayment(url: String?) {
+        // Открываем только страницу платёжного партнёра: ссылка с сервера не должна вести куда угодно.
+        if (SafeLinks.isPaymentUrl(url, allowAnyHttpsHost = BuildConfig.DEBUG)) {
+            paymentUrl = url
+        } else {
+            notice = Notice("Сервер вернул некорректную ссылку на оплату. Обратитесь в поддержку.", Notice.Style.ERROR)
         }
     }
 

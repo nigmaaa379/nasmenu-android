@@ -52,8 +52,9 @@ class EscrowTest {
         assertTrue(paid.shift.funded)
         assertNotNull(paid.funding.paidAt)
         assertEquals(FundingStatus.FUNDED, employer.funding(shift.id).funding.status)
-        // Повторная оплата ничего не меняет.
-        assertEquals(FundingStatus.FUNDED, employer.startFunding(shift.id).funding.status)
+        // Повторная оплата отклоняется, как на сервере: деньги не спишутся дважды.
+        val again = assertFailsWith<ApiError.Server> { employer.startFunding(shift.id) }
+        assertEquals(409, again.httpStatus)
     }
 
     @Test fun workerSeesGuaranteedPayAndDisputes() = runTest {

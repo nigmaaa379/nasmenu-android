@@ -15,6 +15,8 @@ import ru.nasmenu.core.model.AdminStats
 import ru.nasmenu.core.model.AdminUser
 import ru.nasmenu.core.model.DisputeScope
 import ru.nasmenu.core.model.PendingPayouts
+import ru.nasmenu.core.model.Topup
+import ru.nasmenu.core.model.SupportStatus
 import ru.nasmenu.core.net.SmenaApi
 import ru.nasmenu.core.net.userMessage
 
@@ -27,6 +29,11 @@ class AdminModel(private val api: SmenaApi) {
         private set
     /** Открытые споры: деньги по записи заморожены до решения. */
     val disputes = mutableStateListOf<AdminDispute>()
+    /** Счета на пополнение баланса, которые ждут поступления денег. */
+    val topups = mutableStateListOf<Topup>()
+    /** Обращения в поддержку, которые ждут ответа (`null` — сервер без поддержки). */
+    var supportOpen: Int? by mutableStateOf(null)
+        private set
     var isLoading by mutableStateOf(false)
         private set
     var errorMessage: String? by mutableStateOf(null)
@@ -45,7 +52,10 @@ class AdminModel(private val api: SmenaApi) {
                     val e = async { api.pendingEmployers() }
                     val p = async { api.pendingPayouts() }
                     val d = async { api.adminDisputes(DisputeScope.OPEN) }
-                    Loaded(s.await(), e.await(), p.await(), d.await().items)
+                    // Пополнение по счёту может быть выключено на сервере — панель грузится и без него.
+                    val t = async { quietly { api.adminTopups() } ?: emptyList() }
+                    val h = async { quietly { api.adminSupport(SupportStatus.OPEN).open } }
+                    Loaded(s.await(), e.await(), p.await(), d.await().items, t.await(), h.await())
                 }
             }) { errorMessage = it.userMessage } ?: return
             stats = loaded.stats
@@ -54,6 +64,9 @@ class AdminModel(private val api: SmenaApi) {
             payouts = loaded.payouts
             disputes.clear()
             disputes.addAll(loaded.disputes)
+            topups.clear()
+            topups.addAll(loaded.topups)
+            supportOpen = loaded.supportOpen
         } finally {
             isLoading = false
         }
@@ -100,7 +113,15 @@ class AdminModel(private val api: SmenaApi) {
         disputes.removeAll { it.id == dispute.id }
         notice = Notice(resolved.dispute.summary(resolved.shift.pay) + ".")
         refreshStats()
-        runCatching { api.pendingPayouts() }.getOrNull()?.let { payouts = it }
+        quietly { api.pendingPayouts() }?.let { payouts = it }
+        return true
+    }
+
+    /** Зачислить пополнение: деньги по счёту пришли на номинальный счёт (сверено с выпиской). */
+    suspend fun confirmTopup(topup: Topup, bankRef: String): Boolean {
+        val paid = perform("topup-${topup.id}") { api.confirmTopup(topup.id, bankRef.trim()) } ?: return false
+        topups.removeAll { it.id == topup.id }
+        notice = Notice("Счёт ${paid.number}: ${Format.money(paid.amount)} зачислено на баланс компании.")
         return true
     }
 
@@ -111,10 +132,12 @@ class AdminModel(private val api: SmenaApi) {
         val employers: List<AdminUser>,
         val payouts: PendingPayouts,
         val disputes: List<AdminDispute>,
+        val topups: List<Topup>,
+        val supportOpen: Int?,
     )
 
     private suspend fun refreshStats() {
-        runCatching { api.adminStats() }.getOrNull()?.let { stats = it }
+        quietly { api.adminStats() }?.let { stats = it }
     }
 
     private suspend fun <T> perform(key: String, operation: suspend () -> T): T? {

@@ -8,6 +8,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import ru.nasmenu.core.domain.SafeLinks
+import ru.nasmenu.core.model.Identity
 import ru.nasmenu.core.model.LoginPoll
 import ru.nasmenu.core.model.LoginStart
 import ru.nasmenu.core.net.ApiError
@@ -16,12 +18,17 @@ import ru.nasmenu.core.net.userMessage
 import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
 
-/** Вход через Telegram-бота: создаём вход, открываем бота, опрашиваем сервер до подтверждения. */
+/**
+ * Вход через Telegram-бота: создаём вход, открываем бота, опрашиваем сервер до подтверждения.
+ * Та же схема привязывает Telegram к уже открытому аккаунту: [begin] = `api::linkTelegram`, итог — [onLinked].
+ */
 class LoginModel(
     private val api: SmenaApi,
     private val scope: CoroutineScope,
     private val pollIntervalMs: Long = 2_000,
     private val now: () -> Instant = Instant::now,
+    private val begin: suspend () -> LoginStart = { api.startLogin() },
+    private val onLinked: suspend (Identity) -> Unit = {},
     private val onApproved: suspend () -> Unit,
 ) {
     sealed interface State {
@@ -39,12 +46,26 @@ class LoginModel(
 
     val isWaiting: Boolean get() = state is State.Waiting
 
-    /** Создаёт вход и запускает опрос. Возвращает ссылки, которые нужно открыть (Telegram или t.me). */
+    /**
+     * Создаёт вход и запускает опрос. Возвращает ссылки, которые нужно открыть (Telegram или t.me).
+     * Повторное нажатие, пока вход создаётся, игнорируется — иначе запустились бы два опроса.
+     */
     suspend fun start(): LoginStart? {
+        if (state is State.Starting) return null
         cancel()
         state = State.Starting
-        val login = attempt({ api.startLogin() }) { state = State.Failed(it.userMessage) } ?: return null
+        val login = try {
+            attempt({ begin() }) { state = State.Failed(it.userMessage) } ?: return null
+        } catch (e: CancellationException) {
+            state = State.Idle
+            throw e
+        }
+        if (!SafeLinks.isTelegramLink(login.appLink) && !SafeLinks.isTelegramLink(login.deepLink)) {
+            state = State.Failed("Сервер вернул некорректную ссылку для входа. Проверьте адрес сервера.")
+            return null
+        }
         state = State.Waiting(login)
+        pollJob?.cancel()
         pollJob = scope.launch { poll(login) }
         return login
     }
@@ -67,11 +88,17 @@ class LoginModel(
                 return
             }
             try {
-                when (api.pollLogin(login.id, login.secret)) {
+                when (val result = api.pollLogin(login.id, login.secret)) {
                     is LoginPoll.Approved -> {
                         state = State.Idle
                         pollJob = null
                         onApproved()
+                        return
+                    }
+                    is LoginPoll.Linked -> {
+                        state = State.Idle
+                        pollJob = null
+                        onLinked(result.identity)
                         return
                     }
                     LoginPoll.Pending -> transportFailures = 0
@@ -101,7 +128,7 @@ class LoginModel(
                         return
                     }
                 }
-            } catch (e: Throwable) {
+            } catch (e: Exception) {
                 state = State.Failed(e.userMessage)
                 return
             }

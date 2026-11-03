@@ -48,7 +48,17 @@ data class Shift(
     val funded: Boolean = false,
     /** Статус оплаты — только владельцу смены, если подключена безопасная сделка. */
     val funding: Funding? = null,
+    /** `all` — всем, `team` — только своей команде компании (ставка команды). */
+    val audience: String = "all",
+    /** Гарантия выхода: замена исполнителя или возврат денег. */
+    val guarantee: Boolean = false,
+    /** «Срочно»: поднята в ленте и разослана сразу. */
+    val urgent: Boolean = false,
+    /** Страховка от несчастного случая на смене. */
+    val insurance: Boolean = false,
 ) {
+    val teamOnly: Boolean get() = audience == "team"
+
     /** Оплата за час — для сравнения смен разной длины. */
     val hourlyPay: Int get() = if (hours > 0) (pay / hours).roundToInt() else pay
 
@@ -74,6 +84,10 @@ data class ShiftDraft(
     val pay: Int,
     val slots: Int,
     val description: String = "",
+    val guarantee: Boolean = false,
+    val urgent: Boolean = false,
+    val insurance: Boolean = false,
+    val audience: String = "all",
 )
 
 @Serializable

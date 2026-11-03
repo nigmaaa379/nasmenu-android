@@ -31,7 +31,11 @@ object EscrowText {
     /** Пояснение к оплате смены: сколько и за что. */
     fun fundingBreakdown(funding: Funding, shift: Shift): String {
         val base = "${Format.money(shift.pay)} × ${Format.count(shift.slots, "место", "места", "мест")} = ${Format.money(funding.amount)}"
-        return if (funding.fee > 0) "$base + комиссия сервиса ${Format.money(funding.fee)}" else base
+        return when {
+            funding.fee <= 0 -> base
+            funding.breakdown != null -> "$base + услуги сервиса ${Format.money(funding.fee)}"
+            else -> "$base + комиссия сервиса ${Format.money(funding.fee)}"
+        }
     }
 }
 

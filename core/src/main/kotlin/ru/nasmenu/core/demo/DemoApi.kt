@@ -3,25 +3,62 @@ package ru.nasmenu.core.demo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import ru.nasmenu.core.domain.Checked
 import ru.nasmenu.core.domain.Format
 import ru.nasmenu.core.domain.Geo
 import ru.nasmenu.core.domain.MoscowTime
+import ru.nasmenu.core.domain.Requisites
 import ru.nasmenu.core.domain.Validation
 import ru.nasmenu.core.domain.issues
 import ru.nasmenu.core.domain.trimmed
+import ru.nasmenu.core.domain.Pricing
 import ru.nasmenu.core.model.AdminDispute
+import ru.nasmenu.core.model.PushProvider
+import ru.nasmenu.core.model.CrashReport
+import ru.nasmenu.core.model.CrashAck
+import ru.nasmenu.core.model.HireOffer
+import ru.nasmenu.core.model.PartyRef
+import ru.nasmenu.core.model.ShiftQuote
+import ru.nasmenu.core.model.TariffPreview
+import ru.nasmenu.core.model.TariffsState
+import ru.nasmenu.core.model.Team
+import ru.nasmenu.core.model.TeamJoin
+import ru.nasmenu.core.model.WorkerLevel
+import ru.nasmenu.core.model.WorkerTeam
+import ru.nasmenu.core.model.AdminSupportList
+import ru.nasmenu.core.model.AdminSupportTicket
+import ru.nasmenu.core.model.PushDevice
+import ru.nasmenu.core.model.SupportStatus
+import ru.nasmenu.core.model.SupportTicket
+import ru.nasmenu.core.model.SupportTickets
+import ru.nasmenu.core.model.SupportUser
+import ru.nasmenu.core.model.CardLink
+import ru.nasmenu.core.model.Document
+import ru.nasmenu.core.model.DocumentKind
+import ru.nasmenu.core.model.DocumentLink
+import ru.nasmenu.core.model.DocumentList
+import ru.nasmenu.core.model.OfferAcceptance
+import ru.nasmenu.core.model.FundingSource
+import ru.nasmenu.core.model.MethodPurpose
+import ru.nasmenu.core.model.PaymentMethod
+import ru.nasmenu.core.model.Topup
+import ru.nasmenu.core.model.TopupStatus
+import ru.nasmenu.core.model.Wallet
+import ru.nasmenu.core.model.WalletTransaction
 import ru.nasmenu.core.model.AdminDisputes
 import ru.nasmenu.core.model.AdminPayout
 import ru.nasmenu.core.model.AdminPayoutWorker
 import ru.nasmenu.core.model.AdminStats
 import ru.nasmenu.core.model.AdminUser
+import ru.nasmenu.core.model.BankLookup
 import ru.nasmenu.core.model.Booking
 import ru.nasmenu.core.model.BookingCancellation
 import ru.nasmenu.core.model.BookingEscrow
 import ru.nasmenu.core.model.BookingRecord
 import ru.nasmenu.core.model.BookingStatus
 import ru.nasmenu.core.model.CheckInProof
+import ru.nasmenu.core.model.Company
+import ru.nasmenu.core.model.CompanyLookup
+import ru.nasmenu.core.model.CompanyRequisites
 import ru.nasmenu.core.model.Dispute
 import ru.nasmenu.core.model.DisputeBooking
 import ru.nasmenu.core.model.DisputeOpened
@@ -34,10 +71,12 @@ import ru.nasmenu.core.model.DisputeStatus
 import ru.nasmenu.core.model.Earnings
 import ru.nasmenu.core.model.EmployerRegistration
 import ru.nasmenu.core.model.EmployerSummary
-import ru.nasmenu.core.model.EscrowStatus
 import ru.nasmenu.core.model.Funding
 import ru.nasmenu.core.model.FundingState
-import ru.nasmenu.core.model.FundingStatus
+import ru.nasmenu.core.model.Identity
+import ru.nasmenu.core.model.OAuthStart
+import ru.nasmenu.core.model.OtpChallenge
+import ru.nasmenu.core.model.OtpChannel
 import ru.nasmenu.core.model.LoginPoll
 import ru.nasmenu.core.model.LoginStart
 import ru.nasmenu.core.model.Me
@@ -59,6 +98,8 @@ import ru.nasmenu.core.model.ShiftCancellation
 import ru.nasmenu.core.model.ShiftDetail
 import ru.nasmenu.core.model.ShiftDraft
 import ru.nasmenu.core.model.ShiftStatus
+import ru.nasmenu.core.model.TaxInfo
+import ru.nasmenu.core.model.TaxStatus
 import ru.nasmenu.core.model.WorkerRegistration
 import ru.nasmenu.core.net.ApiError
 import ru.nasmenu.core.net.BookingScope
@@ -81,6 +122,8 @@ class DemoApi(
     registeredAs: Role? = null,
     signedIn: Boolean = false,
     private val latencyMs: Long = 0,
+    /** Оферта уже принята (демо с готовым профилем); `false` — приложение попросит принять её. */
+    offerAccepted: Boolean = true,
 ) : SmenaApi {
     companion object {
         const val USER_ID: Long = 1
@@ -93,15 +136,43 @@ class DemoApi(
     private var signedIn = signedIn || registeredAs != null
     private val store = DemoStore(meta, USER_ID)
 
+    /** Кошелёк демо-пользователя: карты, номера СБП, счета на пополнение, баланс компании. */
+    private val purse = DemoWallet(meta, { store.makeId() }, clock)
+
+    /** Тариф компании, своя команда, перевод в штат, уровни и мгновенные выплаты. */
+    private val business = DemoBusiness(store, purse, clock)
+
+    /** Оферта, договоры, акты и счета — из записей и пополнений. */
+    private val papers = DemoDocuments(store, purse, clock, offerAccepted)
+
+    /** Обращения в поддержку. */
+    private val help = DemoSupport(meta.support, clock)
+
+    /** Токены устройств, которые приложение зарегистрировало в демо (для тестов). */
+    val devices = mutableSetOf<String>()
+
     init {
         val start = clock()
         store.seedMarketplace(start)
         when (registeredAs) {
             Role.WORKER -> store.applyWorker("Анна Смирнова", "2000-04-12", "+79781234567", "Симферополь", "500100732259", start)
-            Role.EMPLOYER -> store.applyEmployer("ООО «Южный склад»", "Олег Савченко", "+79787654321", "Симферополь", "7707083893", start)
+            Role.EMPLOYER -> store.applyEmployer(
+                DemoStore.demoCompany("7707083893", "ООО «Южный склад»", "Олег Савченко"),
+                "Олег Савченко", "+79787654321", "Симферополь", start,
+            )
             null -> Unit
         }
+        store.pricingRates = { business.rates() }
+        if (registeredAs == Role.EMPLOYER) {
+            purse.seedEmployer(start, me.profile?.company)
+            business.seedEmployer(start)
+        }
+        if (registeredAs == Role.WORKER) business.seedWorker(start, me.profile?.city ?: "Симферополь")
+        if (registeredAs != null) help.seed(start)
     }
+
+    /** Что «ответит ФНС» при регистрации исполнителя: `false` — не самозанятый (для демо и тестов). */
+    var npdRegistered: Boolean = true
 
     private var me: Me
         get() = store.me
@@ -112,6 +183,21 @@ class DemoApi(
     private val people get() = store.people
     private val disputes get() = store.disputes
     private val escrow get() = meta.escrow
+
+    /** Профиль с офертой и счётчиком актов на подпись — как `GET /me` сервера. */
+    private fun meView(): Me = if (me.registered) {
+        me.copy(profile = me.profile?.let { p ->
+            when {
+                p.isEmployer && meta.pricing.enabled -> p.copy(tariff = business.subscription())
+                p.isWorker -> p.copy(level = business.level(), instantPayouts = p.instantPayouts ?: false)
+                else -> p
+            }
+        }, offer = papers.offerStatus(), documentsAwaiting = papers.awaiting(), supportUnread = help.unread())
+    } else {
+        me.copy(supportUnread = help.unread())
+    }
+
+    private fun supportUser() = SupportUser(USER_ID, me.profile?.fullName ?: "Без анкеты", me.profile?.role, me.profile?.phone)
 
     private suspend fun <T> op(block: () -> T): T {
         if (latencyMs > 0) delay(latencyMs)
@@ -128,10 +214,51 @@ class DemoApi(
         )
     }
 
-    override suspend fun pollLogin(id: String, secret: String): LoginPoll = op {
+    override suspend fun pollLogin(id: String, secret: String, code: String?): LoginPoll = op {
         signedIn = true
-        LoginPoll.Approved(SessionToken("demo", expiresAt = clock().plusSeconds(30 * 86_400L), telegramId = USER_ID))
+        LoginPoll.Approved(demoToken("telegram"))
     }
+
+    override suspend fun startOtp(channel: OtpChannel, destination: String): OtpChallenge = op { challenge(channel, destination) }
+
+    override suspend fun verifyOtp(id: String, code: String): SessionToken = op {
+        checkCode(code)
+        signedIn = true
+        demoToken("email")
+    }
+
+    override suspend fun startOAuth(provider: String): OAuthStart = op { throw unavailableInDemo() }
+
+    private fun demoToken(method: String) = SessionToken(
+        "demo", expiresAt = clock().plusSeconds(30 * 86_400L), refreshToken = "demo-refresh",
+        refreshExpiresAt = clock().plusSeconds(60 * 86_400L), userId = USER_ID, method = method,
+    )
+
+    private var otpChallenge: Pair<OtpChannel, String>? = null
+
+    private fun challenge(channel: OtpChannel, destination: String): OtpChallenge {
+        val issues = linkedMapOf<String, String>()
+        val normalized = when (channel) {
+            OtpChannel.PHONE -> Validation.phone(destination).collect(issues)
+            OtpChannel.EMAIL -> Validation.email(destination).collect(issues)
+        }
+        throwIfInvalid(issues)
+        otpChallenge = channel to normalized!!
+        return OtpChallenge(
+            id = "demo-otp-${channel.wire}", channel = channel.wire,
+            maskedDestination = if (channel == OtpChannel.PHONE) Format.phone(normalized) else normalized,
+            expiresAt = clock().plusSeconds(600), resendAfterS = 30, codeLength = 6,
+        )
+    }
+
+    /** В демо подходит любой код из шести цифр. */
+    private fun checkCode(code: String) {
+        if (code.length != 6 || code.any { it !in '0'..'9' }) {
+            throw error(400, "otp_invalid", "В демо-режиме подходит любой код из 6 цифр.")
+        }
+    }
+
+    private fun unavailableInDemo() = error(503, "method_unavailable", "В демо-режиме этот способ входа недоступен.")
 
     override suspend fun hasSession(): Boolean = lock.withLock { signedIn }
 
@@ -146,7 +273,7 @@ class DemoApi(
 
     override suspend fun me(): Me = op {
         requireSession()
-        me
+        meView()
     }
 
     override suspend fun registerWorker(registration: WorkerRegistration): Me = op {
@@ -158,22 +285,83 @@ class DemoApi(
         val inn = Validation.inn(registration.inn, personOnly = true).collect(issues)
         if (meta.city(registration.city) == null) issues["city"] = "Выберите город из списка."
         throwIfInvalid(issues)
-        store.applyWorker(name!!, registration.birthDate, phone!!, registration.city, inn!!, clock())
-        me
+        store.applyWorker(name!!, registration.birthDate, phone!!, registration.city, inn!!, clock(), taxFor(clock()))
+        meView()
     }
+
+    private fun taxFor(now: Instant): TaxInfo = if (npdRegistered) DemoStore.confirmedTax(now) else DemoStore.notRegisteredTax(now)
 
     override suspend fun registerEmployer(registration: EmployerRegistration): Me = op {
         requireSession()
         val issues = linkedMapOf<String, String>()
         if (!registration.consent) issues["consent"] = "Нужно согласие на обработку данных."
-        val company = Validation.name(registration.companyName, field = "company_name", label = "Название компании").collect(issues)
-        val contact = Validation.name(registration.contactName, field = "contact_name", label = "Контактное лицо").collect(issues)
+        val (requisites, companyIssues) = Requisites.check(registration.company, meta.company)
+        issues.putAll(companyIssues)
+        val contact = if (registration.contactName.isBlank()) requisites?.signatoryName
+        else Validation.name(registration.contactName, field = "contact_name", label = "Контактное лицо").collect(issues)
         val phone = Validation.phone(registration.phone).collect(issues)
-        val inn = Validation.inn(registration.inn, personOnly = false).collect(issues)
         if (meta.city(registration.city) == null) issues["city"] = "Выберите город из списка."
         throwIfInvalid(issues)
-        store.applyEmployer(company!!, contact!!, phone!!, registration.city, inn!!, clock())
-        me
+        store.applyEmployer(companyOf(requisites!!), contact!!, phone!!, registration.city, clock())
+        meView()
+    }
+
+    /** В демо реквизиты «сверены с ЕГРЮЛ», если ИНН есть в справочнике. */
+    private fun companyOf(requisites: CompanyRequisites, checked: Instant = clock()): Company = meta.companyOf(requisites, checked)
+
+    override suspend fun checkTaxStatus(inn: String?): Me = op {
+        var profile = requireProfile()
+        if (!profile.isWorker) throw error(403, "forbidden", "Проверка статуса — только для исполнителей.")
+        if (inn != null) {
+            if (profile.tax?.status == TaxStatus.CONFIRMED) {
+                throw error(409, "inn_locked", "Статус уже подтверждён — ИНН изменить нельзя.")
+            }
+            val issues = linkedMapOf<String, String>()
+            val clean = Validation.inn(inn, personOnly = true).collect(issues)
+            throwIfInvalid(issues)
+            profile = profile.copy(innMasked = "••••••" + clean!!.takeLast(4))
+        }
+        me = me.copy(profile = profile.copy(tax = taxFor(clock())))
+        meView()
+    }
+
+    override suspend fun company(): Company = op {
+        val profile = requireProfile()
+        if (!profile.isEmployer) throw error(403, "forbidden", "Реквизиты есть только у компаний.")
+        profile.company ?: throw error(404, "not_found", "Реквизиты ещё не заполнены.")
+    }
+
+    override suspend fun updateCompany(requisites: CompanyRequisites): Me = op {
+        val profile = requireProfile()
+        if (!profile.isEmployer) throw error(403, "forbidden", "Реквизиты есть только у компаний.")
+        val (clean, found) = Requisites.check(requisites, meta.company)
+        val issues = found.toMutableMap()
+        val saved = profile.company
+        if (saved != null && clean != null && clean.inn != saved.inn) {
+            issues["company.inn"] = "ИНН компании изменить нельзя — напишите в поддержку."
+        }
+        throwIfInvalid(issues)
+        val company = companyOf(clean!!)
+        me = me.copy(profile = profile.copy(company = company, companyName = company.shortName.ifEmpty { company.fullName }))
+        meView()
+    }
+
+    override suspend fun lookupCompany(inn: String): CompanyLookup = op {
+        requireSession()
+        val digits = inn.filter { it.isDigit() }
+        val issues = linkedMapOf<String, String>()
+        Validation.companyInn(digits, individual = digits.length == 12).collect(issues)
+        if (issues.isNotEmpty()) throw error(422, "validation_failed", "Проверьте ИНН.", listOf(FieldError("inn", issues.values.first())))
+        DemoRegistry.company(digits) ?: throw error(404, "not_found", "Организация с таким ИНН не найдена — заполните реквизиты вручную.")
+    }
+
+    override suspend fun lookupBank(bik: String): BankLookup = op {
+        requireSession()
+        val issues = linkedMapOf<String, String>()
+        val clean = Validation.bik(bik).collect(issues)
+        if (clean == null) throw error(422, "validation_failed", "Проверьте БИК.", listOf(FieldError("bik", issues.values.first())))
+        if (clean == DemoStore.DEMO_BIK) BankLookup(clean, "ПАО Сбербанк", "30101810400000000225")
+        else BankLookup(clean, "ТЕСТОВЫЙ БАНК", Validation.withAccountKey(clean, "30101810" + "0" + "00000000" + clean.takeLast(3), corr = true))
     }
 
     override suspend fun updateProfile(update: ProfileUpdate): Me = op {
@@ -185,6 +373,7 @@ class DemoApi(
             else issues["city"] = "Выберите город из списка."
         }
         update.notifyNew?.let { profile = profile.copy(notifyNew = it) }
+        update.instantPayouts?.let { if (profile.isWorker) profile = profile.copy(instantPayouts = it) }
         update.payoutBank?.let { bank ->
             if (bank.isEmpty()) profile = profile.copy(payoutBank = null)
             else Validation.bankName(bank).collect(issues)?.let { profile = profile.copy(payoutBank = it) }
@@ -194,14 +383,50 @@ class DemoApi(
         if (!profile.payoutBank.isNullOrEmpty()) {
             payouts.values.filter { it.workerId == USER_ID }.forEach { executePayout(it.payout.id) }
         }
-        me
+        meView()
+    }
+
+    override suspend fun linkTelegram(): LoginStart = op { throw unavailableInDemo() }
+
+    override suspend fun linkOAuth(provider: String): OAuthStart = op { throw unavailableInDemo() }
+
+    override suspend fun linkOtp(channel: OtpChannel, destination: String): OtpChallenge = op {
+        requireSession()
+        challenge(channel, destination)
+    }
+
+    override suspend fun confirmLinkOtp(id: String, code: String): Identity = op {
+        requireSession()
+        checkCode(code)
+        val (channel, destination) = otpChallenge ?: throw error(404, "not_found", "Код не найден. Запросите новый.")
+        otpChallenge = null
+        if (me.identities.any { it.provider == channel.wire && it.display == destination }) {
+            throw error(409, "identity_exists", "Этот способ уже привязан к аккаунту.")
+        }
+        val identity = Identity(
+            id = (me.identities.maxOfOrNull { it.id } ?: 0) + 1, provider = channel.wire,
+            title = if (channel == OtpChannel.PHONE) "Телефон" else "Почта",
+            display = if (channel == OtpChannel.PHONE) Format.phone(destination) else destination, createdAt = clock(),
+        )
+        me = me.copy(identities = me.identities + identity)
+        identity
+    }
+
+    override suspend fun unlinkIdentity(id: Long) = op {
+        requireSession()
+        val identity = me.identities.firstOrNull { it.id == id } ?: throw error(404, "not_found", "Способ входа не найден.")
+        if (me.identities.size <= 1) throw error(409, "last_identity", "Это единственный способ входа — сначала добавьте другой.")
+        if (!identity.removable) throw error(409, "identity_locked", "Этот способ входа отвязать нельзя.")
+        me = me.copy(identities = me.identities - identity)
     }
 
     override suspend fun deleteAccount() = op {
         requireSession()
         bookings.entries.removeAll { it.value.workerId == USER_ID }
         shifts.entries.removeAll { it.value.ownerId == USER_ID }
-        me = Me(USER_ID, isAdmin = true, registered = false, profile = null)
+        me = DemoStore.freshMe(USER_ID, clock())
+        help.forget()
+        devices.clear()
         signedIn = false
     }
 
@@ -215,6 +440,7 @@ class DemoApi(
         val minBook = meta.rules.minBookBeforeMin * 60L
         val open = shifts.values
             .filter { it.shift.city == target && it.shift.status == ShiftStatus.OPEN && it.ownerId != USER_ID }
+            .filter { !it.shift.teamOnly || business.inTeam(it.ownerId, USER_ID) }
             .filter { Duration.between(now, it.shift.startsAt).seconds >= minBook }
             .filter { !fundingRequired || it.shift.funded }
             .filter { category == null || it.shift.category == category }
@@ -237,6 +463,7 @@ class DemoApi(
     override suspend fun createShift(draft: ShiftDraft): Shift = op {
         val profile = requireProfile()
         if (!profile.isEmployer) throw error(403, "forbidden", "Создавать смены могут только работодатели.")
+        papers.requireOffer()
         val clean = draft.trimmed()
         val issues = clean.issues(meta, clock())
         issues.values.sorted().firstOrNull()?.let { throw error(422, "rule_violation", it) }
@@ -250,6 +477,9 @@ class DemoApi(
             startsAt = clean.startsAt, endsAt = clean.endsAt, pay = clean.pay, slots = clean.slots,
             description = clean.description,
             employer = EmployerSummary(profile.displayName, profile.rating, profile.ratingCount),
+            audience = if (clean.audience == "team") "team" else "all",
+            guarantee = clean.guarantee || (meta.pricing.enabled && business.rates().guaranteeIncluded),
+            urgent = clean.urgent, insurance = clean.insurance,
             checkinCode = "%04d".format(1000 + id % 9000),
             funded = !escrow.enabled,
         )
@@ -294,12 +524,15 @@ class DemoApi(
                     checkinAt = stored.record.checkinAt, checkoutAt = stored.record.checkoutAt, rated = stored.ratedByEmployer,
                     escrow = escrowOf(stored), dispute = disputeFor(stored.record.id),
                     canDispute = canDispute(stored, DisputeParty.EMPLOYER),
-                    worker = RosterWorker(
-                        name = person?.profile?.fullName ?: "Исполнитель",
-                        phone = person?.profile?.phone ?: "+79780000000",
-                        rating = person?.profile?.rating, ratingCount = person?.profile?.ratingCount ?: 0,
-                        strikes = person?.profile?.strikes ?: 0,
-                    ),
+                    worker = business.contactsOpen(USER_ID, stored.workerId, shifts.getValue(shiftId).shift).let { open ->
+                        RosterWorker(
+                            name = person?.profile?.fullName ?: "Исполнитель",
+                            phone = if (open) person?.profile?.phone ?: "+79780000000" else "",
+                            rating = person?.profile?.rating, ratingCount = person?.profile?.ratingCount ?: 0,
+                            strikes = person?.profile?.strikes ?: 0,
+                            id = stored.workerId, phoneHidden = !open, level = business.level(stored.workerId).code,
+                        )
+                    },
                 )
             }
     }
@@ -311,9 +544,15 @@ class DemoApi(
         val profile = requireProfile()
         if (!profile.isWorker) throw error(403, "forbidden", "Записываться на смены могут только исполнители.")
         if (profile.blocked) throw error(403, "forbidden", "Аккаунт заблокирован за отмены или невыходы. Напишите в поддержку.")
-        val shift = store.withCounts(requireShift(shiftId).shift)
+        if (!profile.canBook) throw error(403, "tax_status_required", profile.tax?.message ?: "Брать смены могут только самозанятые или ИП.")
+        papers.requireOffer()
+        val owned = requireShift(shiftId)
+        val shift = store.withCounts(owned.shift)
         val now = clock()
         if (shift.status != ShiftStatus.OPEN) throw error(409, "conflict", "Смена отменена работодателем.")
+        if (shift.teamOnly && !business.inTeam(owned.ownerId, USER_ID)) {
+            throw error(403, "forbidden", "Эта смена — только для своей команды компании.")
+        }
         if (fundingRequired && !shift.funded) {
             throw error(409, "conflict", "Работодатель ещё не оплатил смену — запись откроется после оплаты.")
         }
@@ -445,20 +684,8 @@ class DemoApi(
         RatingResult(bookingId, score)
     }
 
-    override suspend fun earnings(): Earnings = op {
-        val profile = requireProfile()
-        if (!profile.isWorker) throw error(403, "forbidden", "Раздел для исполнителей.")
-        val mine = payouts.values.filter { it.workerId == USER_ID }.map { it.payout }
-        val monthStart = MoscowTime.zoned(clock()).withDayOfMonth(1).truncatedTo(ChronoUnit.DAYS).toInstant()
-        val completed = bookings.values.count { it.workerId == USER_ID && it.record.status == BookingStatus.COMPLETED }
-        Earnings(
-            pending = mine.filter { it.status == PayoutStatus.PENDING }.sumOf { it.amount },
-            paid = mine.filter { it.status == PayoutStatus.PAID }.sumOf { it.amount },
-            month = mine.filter { it.createdAt >= monthStart }.sumOf { it.amount },
-            completed = completed, payoutBank = profile.payoutBank, payoutPhone = profile.phone,
-            recent = mine.sortedByDescending { it.createdAt }.take(10),
-            guaranteed = guaranteedForMe(),
-        )
+    override suspend fun earnings(): Earnings = workerOp {
+        store.earnings(USER_ID, requireProfile(), clock(), guaranteedForMe(), business::payoutView)
     }
 
     // endregion
@@ -469,16 +696,26 @@ class DemoApi(
         FundingState(fundingOf(stored) ?: Funding(), ownerView(stored))
     }
 
-    override suspend fun startFunding(shiftId: Int): FundingState = op {
+    override suspend fun startFunding(shiftId: Int, source: FundingSource, methodId: Int?): FundingState = op {
         var stored = requireOwnShift(shiftId)
         if (!escrow.enabled) throw error(409, "conflict", "Оплата смен через приложение не подключена.")
+        if (stored.shift.funded) throw error(409, "conflict", "Смена уже оплачена.")
         if (stored.shift.status != ShiftStatus.OPEN) throw error(409, "conflict", "Смена отменена или закрыта — оплата не нужна.")
         if (clock() >= stored.shift.startsAt) throw error(409, "conflict", "Смена уже началась — оплатить её нельзя.")
-        if (!stored.shift.funded) {
-            // В демо оплата проходит сразу — без страницы платёжного партнёра.
-            stored = stored.copy(shift = stored.shift.copy(funded = true), paidAt = clock())
-            shifts[shiftId] = stored
+        val total = fundingOf(stored)?.total ?: 0
+        when (source) {
+            FundingSource.CARD -> purse.requirePaymentCard(methodId)
+            FundingSource.BALANCE -> purse.debit(shiftId, stored.shift.title, total)
+            FundingSource.CHECKOUT -> Unit
         }
+        // В демо оплата проходит сразу — без страницы платёжного партнёра.
+        stored = stored.copy(shift = stored.shift.copy(funded = true), paidAt = clock(), source = source,
+            methodTitle = when (source) {
+                FundingSource.CARD -> purse.methods[methodId]?.title
+                FundingSource.BALANCE -> DemoWallet.BALANCE_TITLE
+                FundingSource.CHECKOUT -> "Карта"
+            })
+        shifts[shiftId] = stored
         FundingState(fundingOf(stored) ?: Funding(), ownerView(stored))
     }
 
@@ -511,6 +748,229 @@ class DemoApi(
         disputes[id] = dispute
         DisputeOpened(dispute, escrowOf(stored), canDispute = false, bookingId = bookingId, bookingStatus = stored.record.status)
     }
+
+    // endregion
+    // region Кошелёк
+
+    override suspend fun wallet(): Wallet = op {
+        val profile = requireProfile()
+        if (profile.isWorker) workerWallet() else employerWallet()
+    }
+
+    override suspend fun walletTransactions(offset: Int, limit: Int): Page<WalletTransaction> = op {
+        val profile = requireProfile()
+        val all = if (profile.isWorker) workerTransactions() else employerTransactions()
+        Page(all.drop(offset).take(limit), all.size > offset + limit, offset)
+    }
+
+    override suspend fun sbpBanks(): List<String> = op {
+        requireProfile()
+        DemoStore.SBP_BANKS
+    }
+
+    override suspend fun addSbpPayout(phone: String, bank: String): PaymentMethod = op {
+        val profile = requireProfile()
+        if (!profile.isWorker) throw error(403, "forbidden", "Раздел для исполнителей.")
+        purse.addSbp(phone, bank).also { retryPayouts() }
+    }
+
+    override suspend fun startPayoutCard(): CardLink = op {
+        val profile = requireProfile()
+        if (!profile.isWorker) throw error(403, "forbidden", "Раздел для исполнителей.")
+        purse.addPayoutCard().also { retryPayouts() }
+    }
+
+    override suspend fun startCardBinding(): PaymentMethod = op {
+        val profile = requireProfile()
+        if (!profile.isEmployer) throw error(403, "forbidden", "Карты для оплаты смен есть только у компаний.")
+        purse.bindCard()
+    }
+
+    override suspend fun setDefaultMethod(id: Int): PaymentMethod = op {
+        requireProfile()
+        purse.setDefault(id)
+    }
+
+    override suspend fun removeMethod(id: Int) = op {
+        requireProfile()
+        purse.remove(id)
+        // Без карты автопродление выключается — как на сервере.
+        business.cardRemoved(id)
+    }
+
+    override suspend fun createTopup(amount: Int): Topup = op {
+        val profile = requireProfile()
+        if (!profile.isEmployer) throw error(403, "forbidden", "Пополнение доступно только компаниям.")
+        papers.requireOffer()
+        purse.createTopup(amount, profile.company)
+    }
+
+    override suspend fun cancelTopup(id: Int): Topup = op {
+        requireProfile()
+        purse.cancelTopup(id)
+    }
+
+    private fun workerWallet(): Wallet = store.workerWallet(purse, guaranteedForMe(), clock())
+    private fun workerTransactions(): List<WalletTransaction> = store.workerTransactions(purse)
+    private fun employerWallet(): Wallet = store.employerWallet(purse, escrow, clock())
+    private fun employerTransactions(): List<WalletTransaction> = store.employerTransactions(purse, escrow, clock())
+
+    /** После добавления способа выплаты — повторить зависшие выплаты. */
+    private fun retryPayouts() {
+        payouts.keys.toList().forEach(::executePayout)
+    }
+
+    // endregion
+    // region Тарифы и своя команда
+
+    private suspend fun <T> employerOp(block: () -> T): T = op { requireEmployer(); block() }
+    private suspend fun <T> workerOp(block: () -> T): T = op { requireWorker(); block() }
+
+    override suspend fun tariffs(): TariffsState = employerOp { business.state() }
+    override suspend fun previewTariff(code: String, points: Int): TariffPreview = employerOp { business.preview(code, points) }
+    override suspend fun changeTariff(code: String, points: Int): TariffsState = employerOp { business.change(code, points) }
+    override suspend fun setAutopay(enabled: Boolean, methodId: Int?): TariffsState = employerOp { business.setAutopay(enabled, methodId) }
+    override suspend fun quoteShift(draft: ShiftDraft): ShiftQuote = employerOp { business.quote(draft) }
+    override suspend fun team(): Team = employerOp { business.team() }
+    override suspend fun regenerateTeamCode(): Team = employerOp { business.regenerateCode() }
+    override suspend fun removeTeamMember(workerId: Long): Team = employerOp { business.remove(workerId) }
+    override suspend fun offerHire(workerId: Long, message: String): HireOffer = employerOp { business.offerHire(workerId, message) }
+    override suspend fun cancelHireOffer(id: Int): HireOffer = employerOp { business.cancelHire(id) }
+    override suspend fun myTeams(): List<WorkerTeam> = workerOp { business.teams() }
+    override suspend fun joinTeam(code: String): TeamJoin = workerOp { business.joinTeam(code) }
+    override suspend fun leaveTeam(employerId: Long): List<WorkerTeam> = workerOp { business.leave(employerId) }
+    override suspend fun hireOffers(): List<HireOffer> = workerOp { business.offersForWorker() }
+    override suspend fun decideHireOffer(id: Int, accept: Boolean): HireOffer = workerOp { business.decide(id, accept) }
+    override suspend fun myLevel(): WorkerLevel = workerOp { business.level() }
+
+    override suspend fun instantPayout(payoutId: Int): Payout = workerOp {
+        val entry = payouts[payoutId]?.takeIf { it.workerId == USER_ID } ?: throw error(404, "not_found", "Выплата не найдена.")
+        payouts[payoutId] = entry.copy(payout = business.makeInstant(entry.payout))
+        executePayout(payoutId)
+        business.payoutView(payouts.getValue(payoutId).payout)
+    }
+
+    private fun requireEmployer(): Profile = requireProfile().also {
+        if (!it.isEmployer) throw error(403, "forbidden", "Раздел для работодателей.")
+    }
+
+    private fun requireWorker(): Profile = requireProfile().also {
+        if (!it.isWorker) throw error(403, "forbidden", "Раздел для исполнителей.")
+    }
+
+    // endregion
+    // region Документы
+
+    override suspend fun documents(kind: DocumentKind?, offset: Int, limit: Int): DocumentList = op {
+        requireProfile()
+        val all = papers.all().filter { kind == null || it.kind == kind }
+        DocumentList(all.drop(offset).take(limit), all.size > offset + limit, papers.awaiting())
+    }
+
+    override suspend fun document(id: Int): Document = op {
+        requireProfile()
+        papers.find(id)
+    }
+
+    override suspend fun signDocument(id: Int): Document = op {
+        requireProfile()
+        papers.sign(id)
+    }
+
+    override suspend fun documentLink(id: Int): DocumentLink = op {
+        requireProfile()
+        papers.find(id)
+        throw error(503, "method_unavailable", "В демо-режиме PDF не формируется — в рабочем приложении документ откроется в браузере.")
+    }
+
+    override suspend fun acceptOffer(version: String): OfferAcceptance = op {
+        requireProfile()
+        val doc = papers.accept(version)
+        OfferAcceptance(papers.offerStatus(), doc)
+    }
+
+    // endregion
+    // region Администратор: счета
+
+    override suspend fun adminTopups(status: TopupStatus): List<Topup> = op {
+        requireAdmin()
+        purse.topups.values.filter { it.status == status }.sortedBy { it.createdAt }
+    }
+
+    override suspend fun confirmTopup(id: Int, bankRef: String): Topup = op {
+        requireAdmin()
+        purse.confirmTopup(id)
+    }
+
+    // endregion
+    // region Уведомления и поддержка
+
+    override suspend fun registerDevice(token: String, environment: String, appVersion: String, provider: String): PushDevice = op {
+        requireSession()
+        if (token.isBlank()) throw error(422, "validation_failed", "Пустой токен устройства.", listOf(FieldError("token", "Пустой токен устройства.")))
+        if (provider != PushProvider.FCM && provider != PushProvider.RUSTORE) {
+            throw error(422, "validation_failed", "Провайдер пушей: fcm или rustore.", listOf(FieldError("provider", "Провайдер пушей: fcm или rustore.")))
+        }
+        devices += token
+        PushDevice("android", environment, pushEnabled = meta.push.supports(provider), provider = provider)
+    }
+
+    override suspend fun unregisterDevice(token: String) = op {
+        requireSession()
+        devices -= token
+        Unit
+    }
+
+    /** В демо отчёты никуда не уходят — сервер их не увидит. */
+    override suspend fun reportCrash(report: CrashReport): CrashAck = CrashAck()
+
+    override suspend fun supportTickets(offset: Int, limit: Int): SupportTickets = op {
+        requireSession()
+        help.list(offset, limit)
+    }
+
+    override suspend fun supportTicket(id: Int): SupportTicket = op {
+        requireSession()
+        help.get(id)
+    }
+
+    override suspend fun createSupportTicket(topic: String, message: String, subject: String, bookingId: Int?): SupportTicket = op {
+        requireSession()
+        help.create(topic, message, subject, bookingId)
+    }
+
+    override suspend fun replySupport(id: Int, message: String): SupportTicket = op {
+        requireSession()
+        help.reply(id, message)
+    }
+
+    override suspend fun closeSupportTicket(id: Int): SupportTicket = op {
+        requireSession()
+        help.close(id)
+    }
+
+    override suspend fun adminSupport(status: SupportStatus?): AdminSupportList = op {
+        requireAdmin()
+        help.adminList(status, supportUser())
+    }
+
+    override suspend fun adminSupportTicket(id: Int): AdminSupportTicket = op {
+        requireAdmin()
+        help.adminGet(id, supportUser())
+    }
+
+    override suspend fun adminReplySupport(id: Int, message: String): AdminSupportTicket = op {
+        requireAdmin()
+        help.adminReply(id, message, supportUser())
+    }
+
+    override suspend fun adminCloseSupport(id: Int): AdminSupportTicket = op {
+        requireAdmin()
+        help.adminClose(id, supportUser())
+    }
+
+    // endregion
+    // region Споры (администратор)
 
     override suspend fun adminDisputes(scope: DisputeScope): AdminDisputes = op {
         requireAdmin()
@@ -557,28 +1017,7 @@ class DemoApi(
 
     override suspend fun adminStats(): AdminStats = op {
         requireAdmin()
-        val everyone = allPeople()
-        val workers = everyone.filter { it.profile.isWorker }
-        val employers = everyone.filter { it.profile.isEmployer }
-        val now = clock()
-        val monthAgo = now.minusSeconds(30 * 86_400L)
-        val recent = bookings.values.filter { it.record.createdAt > monthAgo }
-        val byStatus = recent.groupingBy { it.record.status.name.lowercase() }.eachCount()
-        val finished = recent.filter { it.record.status == BookingStatus.COMPLETED || it.record.status == BookingStatus.NO_SHOW }
-        val fill = if (finished.isEmpty()) null
-        else finished.count { it.record.status == BookingStatus.COMPLETED }.toDouble() / finished.size * 100
-        val paid = payouts.values.filter { it.payout.status == PayoutStatus.PAID && (it.payout.paidAt ?: Instant.MIN) > monthAgo }
-        AdminStats(
-            workers = workers.size, employers = employers.size,
-            employersPending = employers.count { !it.profile.verified },
-            blocked = everyone.count { it.profile.blocked },
-            openShifts = shifts.values.count { it.shift.status == ShiftStatus.OPEN && it.shift.startsAt > now },
-            bookings30d = byStatus, fillRate = fill?.let { (it * 10).roundToInt() / 10.0 },
-            payoutsPending = payouts.values.filter { it.payout.status == PayoutStatus.PENDING }.sumOf { it.payout.amount },
-            payoutsPaid30d = paid.sumOf { it.payout.amount },
-            workersByRegion = workers.groupingBy { it.profile.region }.eachCount(),
-            disputesOpen = disputes.values.count { it.status == DisputeStatus.OPEN },
-        )
+        store.adminStats(USER_ID, clock())
     }
 
     override suspend fun pendingEmployers(): List<AdminUser> = op {
@@ -589,7 +1028,9 @@ class DemoApi(
 
     override suspend fun verifyEmployer(id: Long): AdminUser = op {
         requireAdmin()
-        val person = requirePendingEmployer(id).let { it.copy(profile = it.profile.copy(verified = true)) }
+        val pending = requirePendingEmployer(id)
+        if (pending.profile.company == null) throw error(409, "conflict", "Компания ещё не заполнила реквизиты — подтвердить нельзя.")
+        val person = pending.copy(profile = pending.profile.copy(verified = true))
         save(person)
         adminUser(person)
     }
@@ -686,8 +1127,10 @@ class DemoApi(
         val owned = stored?.let { shifts[it.record.shiftId] }
         if (stored == null || owned == null) throw error(404, "not_found", "Запись не найдена.")
         val shift = store.withCounts(owned.shift).copy(checkinCode = null)
-        val phone = if (stored.record.status.isActive) people[owned.ownerId]?.profile?.phone ?: "+79785550050" else null
-        return Booking(recordWithRating(stored, forEmployer = false), shift, phone)
+        val open = business.contactsOpen(owned.ownerId, USER_ID, owned.shift)
+        val phone = if (stored.record.status.isActive && open) people[owned.ownerId]?.profile?.phone ?: "+79785550050" else null
+        val opensAt = if (stored.record.status.isActive && !open) business.contactsOpenAt(owned.shift) else null
+        return Booking(recordWithRating(stored, forEmployer = false), shift, phone, opensAt)
     }
 
     private val fundingRequired: Boolean get() = escrow.enabled && escrow.required
@@ -695,76 +1138,12 @@ class DemoApi(
     /** Смена для владельца: счётчики мест и статус оплаты. */
     private fun ownerView(stored: DemoShift): Shift = store.withCounts(stored.shift).copy(funding = fundingOf(stored))
 
-    private fun fundingOf(stored: DemoShift): Funding? {
-        if (!escrow.enabled) return null
-        val shift = stored.shift
-        val amount = shift.pay * shift.slots
-        val fee = (amount * escrow.feePct / 100.0).roundToInt()
-        val records = bookings.values.filter { it.record.shiftId == shift.id }
-        val finished = shift.status == ShiftStatus.CANCELLED || (
-            shift.endsAt <= clock() && records.none { it.record.status.isActive } &&
-                records.none { disputeFor(it.record.id)?.status == DisputeStatus.OPEN })
-        val spent = records.sumOf { b -> payoutFor(b.record.id)?.amount ?: 0 }
-        val settled = shift.funded && finished
-        return Funding(
-            required = escrow.required,
-            status = when {
-                settled -> FundingStatus.SETTLED
-                shift.funded -> FundingStatus.FUNDED
-                else -> FundingStatus.UNFUNDED
-            },
-            amount = amount, fee = fee, total = amount + fee,
-            paidAt = if (shift.funded) stored.paidAt ?: shift.startsAt.minusSeconds(2 * 86_400L) else null,
-            refundedAmount = if (settled) maxOf(0, amount + fee - spent) else null,
-        )
-    }
-
-    private fun disputeFor(bookingId: Int): Dispute? = disputes.values.firstOrNull { it.bookingId == bookingId }
-
-    private fun payoutFor(bookingId: Int): Payout? = payouts.values.firstOrNull { it.bookingId == bookingId }?.payout
-
-    /** Деньги по записи — как `booking_escrow` на сервере. */
-    private fun escrowOf(stored: DemoBooking): BookingEscrow? {
-        val shift = shifts[stored.record.shiftId]?.shift ?: return null
-        if (!escrow.enabled || !shift.funded) return null
-        val dispute = disputeFor(stored.record.id)
-        val payout = payoutFor(stored.record.id)
-        var releaseAt: Instant? = null
-        val status = when {
-            dispute?.status == DisputeStatus.OPEN -> EscrowStatus.DISPUTED
-            payout != null -> if (payout.status == PayoutStatus.PAID) EscrowStatus.PAID else EscrowStatus.RELEASED
-            stored.record.status.isActive -> {
-                releaseAt = shift.endsAt.plusSeconds(escrow.autoReleaseH * 3600L)
-                EscrowStatus.HELD
-            }
-            stored.record.status == BookingStatus.COMPLETED -> EscrowStatus.REFUNDED
-            else -> EscrowStatus.RETURNED
-        }
-        return BookingEscrow(
-            status = status, amount = payout?.amount ?: shift.pay, releaseAt = releaseAt,
-            payoutStatus = payout?.status, payoutError = payout?.error?.takeIf { payout.status == PayoutStatus.PENDING },
-        )
-    }
-
-    /** Почему спор открыть нельзя: (HTTP-статус, сообщение) или `null`. */
-    private fun disputeProblem(stored: DemoBooking, party: DisputeParty): Pair<Int, String>? {
-        val shift = shifts[stored.record.shiftId]?.shift ?: return 404 to "Запись не найдена."
-        val allowed = if (party == DisputeParty.WORKER) {
-            setOf(BookingStatus.CHECKED_IN, BookingStatus.CHECKED_OUT, BookingStatus.NO_SHOW)
-        } else {
-            setOf(BookingStatus.CHECKED_IN, BookingStatus.CHECKED_OUT)
-        }
-        if (disputeFor(stored.record.id) != null) return 409 to "Спор по этой записи уже открыт."
-        if (stored.record.status !in allowed) {
-            return 409 to "По этой записи спор открыть нельзя: смена не состоялась или уже подтверждена."
-        }
-        if (payoutFor(stored.record.id) != null) return 409 to "Смена уже подтверждена — оплата начислена исполнителю."
-        val now = clock()
-        if (now < shift.startsAt) return 422 to "Спор можно открыть после начала смены."
-        val hours = if (party == DisputeParty.EMPLOYER) escrow.autoReleaseH else escrow.disputeWindowH
-        if (now >= shift.endsAt.plusSeconds(hours * 3600L)) return 422 to "Срок для открытия спора истёк."
-        return null
-    }
+    private fun fundingOf(stored: DemoShift): Funding? = store.fundingOf(stored, escrow, clock())
+    private fun disputeFor(bookingId: Int): Dispute? = store.disputeFor(bookingId)
+    private fun payoutFor(bookingId: Int): Payout? = store.payoutFor(bookingId)
+    private fun escrowOf(stored: DemoBooking): BookingEscrow? = store.escrowOf(stored, escrow)
+    private fun disputeProblem(stored: DemoBooking, party: DisputeParty): Pair<Int, String>? =
+        store.disputeProblem(stored, party, escrow, clock())
 
     private fun canDispute(stored: DemoBooking, party: DisputeParty): Boolean =
         escrow.enabled && disputeProblem(stored, party) == null
@@ -785,7 +1164,8 @@ class DemoApi(
         val shift = entry.bookingId?.let { bookings[it] }?.let { shifts[it.record.shiftId] }?.shift ?: return
         if (!escrow.enabled || !shift.funded) return
         val bank = allPeople().firstOrNull { it.id == entry.workerId }?.profile?.payoutBank
-        payouts[id] = if (bank.isNullOrBlank()) {
+        val hasMethod = entry.workerId == USER_ID && purse.hasActive(MethodPurpose.PAYOUT)
+        payouts[id] = if (bank.isNullOrBlank() && !hasMethod) {
             entry.copy(payout = entry.payout.copy(error = DemoStore.NO_BANK))
         } else {
             entry.copy(payout = entry.payout.copy(status = PayoutStatus.PAID, paidAt = clock(), error = null))
@@ -798,27 +1178,8 @@ class DemoApi(
         .filter { escrow.enabled && it.funded }
         .sumOf { it.pay }
 
-    private fun adminDispute(dispute: Dispute): AdminDispute? {
-        val stored = bookings[dispute.bookingId] ?: return null
-        val owned = shifts[stored.record.shiftId] ?: return null
-        val shift = owned.shift
-        val everyone = allPeople()
-        fun participant(id: Long) = everyone.firstOrNull { it.id == id }?.let { p ->
-            DisputeParticipant(p.id, if (p.profile.isEmployer) p.profile.displayName else p.profile.fullName, p.profile.phone)
-        }
-        return AdminDispute(
-            dispute = dispute,
-            booking = DisputeBooking(stored.record.id, stored.record.status, stored.record.checkinAt, stored.record.checkoutAt),
-            shift = DisputeShift(shift.id, shift.title, shift.city, shift.address, shift.startsAt, shift.endsAt, shift.pay, shift.funded),
-            worker = participant(stored.workerId), employer = participant(owned.ownerId),
-        )
-    }
-
-    private fun allPeople(): List<DemoPerson> = buildList {
-        addAll(people.values)
-        val profile = me.profile
-        if (profile != null && me.registered) add(DemoPerson(USER_ID, profile, ""))
-    }
+    private fun adminDispute(dispute: Dispute): AdminDispute? = store.adminDispute(dispute, allPeople())
+    private fun allPeople(): List<DemoPerson> = store.allPeople(USER_ID)
 
     private fun save(person: DemoPerson) {
         if (person.id == USER_ID) me = me.copy(profile = person.profile) else people[person.id] = person
@@ -832,24 +1193,8 @@ class DemoApi(
         return person
     }
 
-    private fun adminUser(person: DemoPerson): AdminUser = AdminUser(
-        id = person.id, role = person.profile.role, fullName = person.profile.fullName,
-        companyName = person.profile.companyName, phone = person.profile.phone, region = person.profile.region,
-        city = person.profile.city, inn = person.inn, verified = person.profile.verified, blocked = person.profile.blocked,
-        strikes = person.profile.strikes, rating = person.profile.rating, ratingCount = person.profile.ratingCount,
-    )
-
-    private fun adminPayout(entry: DemoPayout): AdminPayout {
-        val person = if (entry.workerId == USER_ID) allPeople().firstOrNull { it.id == USER_ID } else people[entry.workerId]
-        return AdminPayout(
-            id = entry.payout.id, amount = entry.payout.amount, status = entry.payout.status,
-            createdAt = entry.payout.createdAt, paidAt = entry.payout.paidAt, shift = entry.payout.shift,
-            worker = AdminPayoutWorker(
-                id = entry.workerId, name = person?.profile?.fullName ?: "Исполнитель",
-                phone = person?.profile?.phone ?: "", bank = person?.profile?.payoutBank, inn = person?.inn ?: "",
-            ),
-        )
-    }
+    private fun adminUser(person: DemoPerson): AdminUser = person.toAdminUser()
+    private fun adminPayout(entry: DemoPayout): AdminPayout = store.adminPayout(entry, USER_ID)
 
     // endregion
 }
