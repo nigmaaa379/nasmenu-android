@@ -97,6 +97,34 @@ interface SmenaApi {
     suspend fun createTopup(amount: Int): Topup
     suspend fun cancelTopup(id: Int): Topup
 
+    // Тарифы и своя команда (компания)
+    /** Тарифы, текущая подписка и баланс, из которого она оплачивается. */
+    suspend fun tariffs(): TariffsState
+    /** Сколько спишется с баланса при переходе на тариф [code] (с зачётом остатка текущего периода). */
+    suspend fun previewTariff(code: String, points: Int = 1): TariffPreview
+    /** Перейти на тариф: платный оплачивается с баланса сразу, переход на более дешёвый — со следующего периода. */
+    suspend fun changeTariff(code: String, points: Int = 1): TariffsState
+    /** Цена смены по тарифу компании до публикации. */
+    suspend fun quoteShift(draft: ShiftDraft): ShiftQuote
+    suspend fun team(): Team
+    /** Новый код приглашения: старый перестаёт работать. */
+    suspend fun regenerateTeamCode(): Team
+    suspend fun removeTeamMember(workerId: Long): Team
+    /** Предложить перейти в штат: плата за перевод списывается с баланса и вернётся при отказе. */
+    suspend fun offerHire(workerId: Long, message: String = ""): HireOffer
+    suspend fun cancelHireOffer(id: Int): HireOffer
+
+    // Команды и уровень (исполнитель)
+    suspend fun myTeams(): List<WorkerTeam>
+    /** Вступить в команду компании по коду: до первой смены у неё — сразу ставка команды. */
+    suspend fun joinTeam(code: String): TeamJoin
+    suspend fun leaveTeam(employerId: Long): List<WorkerTeam>
+    suspend fun hireOffers(): List<HireOffer>
+    suspend fun decideHireOffer(id: Int, accept: Boolean): HireOffer
+    suspend fun myLevel(): WorkerLevel
+    /** «Получить сейчас»: выплата уходит сразу (1 %, «Надёжным» — бесплатно). */
+    suspend fun instantPayout(payoutId: Int): Payout
+
     // Документы
     /** Документы пользователя: [kind] `null` — все виды. */
     suspend fun documents(kind: DocumentKind? = null, offset: Int = 0, limit: Int = 50): DocumentList

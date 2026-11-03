@@ -294,6 +294,60 @@ class SmenaClient(
 
     override suspend fun cancelTopup(id: Int): Topup = send("DELETE", "/wallet/topups/$id", ser = Topup.serializer())
 
+    // Тарифы и своя команда
+
+    override suspend fun tariffs(): TariffsState = send("GET", "/tariffs", ser = TariffsState.serializer())
+
+    override suspend fun previewTariff(code: String, points: Int): TariffPreview =
+        send("POST", "/tariffs/preview", body = tariffBody(code, points), ser = TariffPreview.serializer())
+
+    override suspend fun changeTariff(code: String, points: Int): TariffsState =
+        send("POST", "/tariff", body = tariffBody(code, points), ser = TariffsState.serializer())
+
+    override suspend fun quoteShift(draft: ShiftDraft): ShiftQuote =
+        send("POST", "/shifts/quote", body = buildJsonObject {
+            put("pay", draft.pay)
+            put("slots", draft.slots)
+            put("guarantee", draft.guarantee)
+            put("urgent", draft.urgent)
+            put("insurance", draft.insurance)
+            put("audience", draft.audience)
+        }, ser = ShiftQuote.serializer())
+
+    override suspend fun team(): Team = send("GET", "/team", ser = Team.serializer())
+
+    override suspend fun regenerateTeamCode(): Team = send("POST", "/team/code", ser = Team.serializer())
+
+    override suspend fun removeTeamMember(workerId: Long): Team = send("DELETE", "/team/$workerId", ser = Team.serializer())
+
+    override suspend fun offerHire(workerId: Long, message: String): HireOffer =
+        send("POST", "/team/$workerId/hire", body = buildJsonObject { if (message.isNotBlank()) put("message", message) },
+            ser = HireOffer.serializer())
+
+    override suspend fun cancelHireOffer(id: Int): HireOffer = send("POST", "/hire-offers/$id/cancel", ser = HireOffer.serializer())
+
+    override suspend fun myTeams(): List<WorkerTeam> = send("GET", "/teams", ser = ListSerializer(WorkerTeam.serializer()))
+
+    override suspend fun joinTeam(code: String): TeamJoin =
+        send("POST", "/teams/join", body = buildJsonObject { put("code", code.trim()) }, ser = TeamJoin.serializer())
+
+    override suspend fun leaveTeam(employerId: Long): List<WorkerTeam> =
+        send("DELETE", "/teams/$employerId", ser = ListSerializer(WorkerTeam.serializer()))
+
+    override suspend fun hireOffers(): List<HireOffer> = send("GET", "/hire-offers", ser = ListSerializer(HireOffer.serializer()))
+
+    override suspend fun decideHireOffer(id: Int, accept: Boolean): HireOffer =
+        send("POST", "/hire-offers/$id/${if (accept) "accept" else "decline"}", ser = HireOffer.serializer())
+
+    override suspend fun myLevel(): WorkerLevel = send("GET", "/me/level", ser = WorkerLevel.serializer())
+
+    override suspend fun instantPayout(payoutId: Int): Payout = send("POST", "/payouts/$payoutId/instant", ser = Payout.serializer())
+
+    private fun tariffBody(code: String, points: Int) = buildJsonObject {
+        put("tariff", code)
+        put("points", points.coerceAtLeast(1))
+    }
+
     private fun fundingState(data: JsonObject): FundingState = FundingState(
         funding = decodeElement(data, Funding.serializer()),
         shift = decodeElement(data["shift"], Shift.serializer()),
@@ -518,6 +572,8 @@ class SmenaClient(
         record = decodeElement(obj, BookingRecord.serializer()),
         shift = decodeElement(obj["shift"] ?: throw ApiError.Decoding("в записи нет поля shift"), Shift.serializer()),
         employerPhone = (obj["employer_phone"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+        contactsOpenAt = (obj["contacts_open_at"] as? JsonPrimitive)?.takeIf { it.isString }
+            ?.let { runCatching { InstantSerializer.parse(it.content) }.getOrNull() },
     )
 
     private fun parse(response: HttpResponse): JsonObject = try {
