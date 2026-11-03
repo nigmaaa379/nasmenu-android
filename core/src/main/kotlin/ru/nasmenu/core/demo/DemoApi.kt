@@ -12,6 +12,9 @@ import ru.nasmenu.core.domain.issues
 import ru.nasmenu.core.domain.trimmed
 import ru.nasmenu.core.domain.Pricing
 import ru.nasmenu.core.model.AdminDispute
+import ru.nasmenu.core.model.PushProvider
+import ru.nasmenu.core.model.CrashReport
+import ru.nasmenu.core.model.CrashAck
 import ru.nasmenu.core.model.HireOffer
 import ru.nasmenu.core.model.PartyRef
 import ru.nasmenu.core.model.ShiftQuote
@@ -791,6 +794,8 @@ class DemoApi(
     override suspend fun removeMethod(id: Int) = op {
         requireProfile()
         purse.remove(id)
+        // Без карты автопродление выключается — как на сервере.
+        business.cardRemoved(id)
     }
 
     override suspend fun createTopup(amount: Int): Topup = op {
@@ -824,6 +829,7 @@ class DemoApi(
     override suspend fun tariffs(): TariffsState = employerOp { business.state() }
     override suspend fun previewTariff(code: String, points: Int): TariffPreview = employerOp { business.preview(code, points) }
     override suspend fun changeTariff(code: String, points: Int): TariffsState = employerOp { business.change(code, points) }
+    override suspend fun setAutopay(enabled: Boolean, methodId: Int?): TariffsState = employerOp { business.setAutopay(enabled, methodId) }
     override suspend fun quoteShift(draft: ShiftDraft): ShiftQuote = employerOp { business.quote(draft) }
     override suspend fun team(): Team = employerOp { business.team() }
     override suspend fun regenerateTeamCode(): Team = employerOp { business.regenerateCode() }
@@ -899,11 +905,14 @@ class DemoApi(
     // endregion
     // region Уведомления и поддержка
 
-    override suspend fun registerDevice(token: String, environment: String, appVersion: String): PushDevice = op {
+    override suspend fun registerDevice(token: String, environment: String, appVersion: String, provider: String): PushDevice = op {
         requireSession()
         if (token.isBlank()) throw error(422, "validation_failed", "Пустой токен устройства.", listOf(FieldError("token", "Пустой токен устройства.")))
+        if (provider != PushProvider.FCM && provider != PushProvider.RUSTORE) {
+            throw error(422, "validation_failed", "Провайдер пушей: fcm или rustore.", listOf(FieldError("provider", "Провайдер пушей: fcm или rustore.")))
+        }
         devices += token
-        PushDevice("android", environment, pushEnabled = meta.push.android)
+        PushDevice("android", environment, pushEnabled = meta.push.supports(provider), provider = provider)
     }
 
     override suspend fun unregisterDevice(token: String) = op {
@@ -911,6 +920,9 @@ class DemoApi(
         devices -= token
         Unit
     }
+
+    /** В демо отчёты никуда не уходят — сервер их не увидит. */
+    override suspend fun reportCrash(report: CrashReport): CrashAck = CrashAck()
 
     override suspend fun supportTickets(offset: Int, limit: Int): SupportTickets = op {
         requireSession()
