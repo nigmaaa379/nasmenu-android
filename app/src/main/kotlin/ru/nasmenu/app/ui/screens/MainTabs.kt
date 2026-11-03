@@ -36,6 +36,9 @@ import ru.nasmenu.app.feature.MyBookingsModel
 import ru.nasmenu.app.feature.ShiftFeedModel
 import ru.nasmenu.app.feature.DocumentsModel
 import ru.nasmenu.app.feature.SupportModel
+import ru.nasmenu.app.feature.TariffsModel
+import ru.nasmenu.app.feature.TeamModel
+import ru.nasmenu.app.feature.WorkerTeamsModel
 import ru.nasmenu.app.push.Notifications
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -61,6 +64,11 @@ sealed interface Route {
     /** Поддержка пользователя или обращения в админке. */
     data class Support(val admin: Boolean = false) : Route
     data class SupportTicket(val id: Int, val admin: Boolean = false) : Route
+    /** Компания: тарифы и своя команда. */
+    data object Tariffs : Route
+    data object Team : Route
+    /** Исполнитель: уровень, команды компаний, приглашения в штат. */
+    data object WorkerTeams : Route
 }
 
 /** Переключение вкладок из глубины экранов и сигнал «Мои смены» обновиться. */
@@ -84,6 +92,9 @@ class MainTabsState(val app: AppModel, val apiBase: String = "") {
     val documents by lazy { DocumentsModel(app.api, apiBase, BuildConfig.DEBUG) { app.refreshMe() } }
     val support by lazy { SupportModel(app.api) { app.refreshMe() } }
     val adminSupport by lazy { SupportModel(app.api, admin = true) }
+    val tariffs by lazy { TariffsModel(app.api) { app.refreshMe() } }
+    val team by lazy { TeamModel(app.api) { app.refreshMe() } }
+    val workerTeams by lazy { WorkerTeamsModel(app.api) { app.refreshMe() } }
 
     /** Лист оферты открыт вручную (из профиля или раздела «Документы»). */
     var offerOpen by mutableStateOf(false)
@@ -204,7 +215,10 @@ private fun TabRoot(tab: MainTab, state: MainTabsState, env: AppEnvironment) {
         MainTab.ADMIN -> AdminScreen(state)
         MainTab.PROFILE -> ProfileScreen(state.app, env, onDocuments = { state.push(Route.Documents) },
             onOffer = { state.app.offerPostponed = false; state.offerOpen = true },
-            onSupport = { state.push(Route.Support()) })
+            onSupport = { state.push(Route.Support()) },
+            onTariffs = { state.push(Route.Tariffs) },
+            onTeam = { state.push(Route.Team) },
+            onWorkerTeams = { state.push(Route.WorkerTeams) })
     }
 }
 
@@ -216,5 +230,8 @@ private fun RouteScreen(route: Route, state: MainTabsState) {
         Route.Documents -> DocumentsScreen(state)
         is Route.Support -> SupportScreen(state, route.admin)
         is Route.SupportTicket -> SupportTicketScreen(route, state)
+        Route.Tariffs -> TariffsScreen(state)
+        Route.Team -> TeamScreen(state)
+        Route.WorkerTeams -> WorkerTeamsScreen(state)
     }
 }
