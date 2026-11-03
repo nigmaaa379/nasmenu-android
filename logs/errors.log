@@ -1,0 +1,7 @@
+> Task :core:compileKotlin FAILED
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run-1793744871899.json
+
+FAILURE: Build failed with an exception.
+--
+BUILD FAILED in 32s
+1 actionable task: 1 executed
