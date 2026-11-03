@@ -21,7 +21,11 @@ internal fun DemoStore.fundingOf(stored: DemoShift, escrow: EscrowRules, now: In
     if (!escrow.enabled) return null
     val shift = stored.shift
     val amount = shift.pay * shift.slots
-    val fee = (amount * escrow.feePct / 100.0).roundToInt()
+    val rates = pricingRates?.takeIf { meta.pricing.enabled }?.invoke()
+    val breakdown = rates?.let {
+        ru.nasmenu.core.domain.Pricing.quote(shift.pay, shift.slots, shift.guarantee, shift.urgent, shift.insurance, shift.teamOnly, it)
+    }
+    val fee = breakdown?.fee ?: (amount * escrow.feePct / 100.0).roundToInt()
     val records = bookings.values.filter { it.record.shiftId == shift.id }
     val finished = shift.status == ShiftStatus.CANCELLED || (
         shift.endsAt <= now && records.none { it.record.status.isActive } &&
@@ -39,6 +43,7 @@ internal fun DemoStore.fundingOf(stored: DemoShift, escrow: EscrowRules, now: In
         paidAt = if (shift.funded) stored.paidAt ?: shift.startsAt.minusSeconds(2 * 86_400L) else null,
         refundedAmount = if (settled) maxOf(0, amount + fee - spent) else null,
         source = if (shift.funded) stored.source else null,
+        breakdown = breakdown,
     )
 }
 

@@ -133,6 +133,26 @@ internal class DemoWallet(private val meta: Meta, private val makeId: () -> Int,
             -total, TransactionStatus.HELD, "В резерве", clock(), shiftId = shiftId, methodTitle = BALANCE_TITLE)
     }
 
+    /** Списать с баланса тариф или плату за перевод в штат; 409 — денег не хватает. */
+    fun charge(kind: TransactionKind, title: String, amount: Int, what: String) {
+        if (amount <= 0) return
+        if (balanceAvailable < amount) {
+            throw error(409, "conflict", "$what: нужно $amount ₽ с НДС, на балансе $balanceAvailable ₽. " +
+                "Пополните баланс по счёту в кошельке.")
+        }
+        balanceAvailable -= amount
+        balanceLedger += WalletTransaction("${kind.name.lowercase()}-${makeId()}", kind, title, -amount,
+            TransactionStatus.DONE, "Списано", clock(), methodTitle = BALANCE_TITLE)
+    }
+
+    /** Вернуть на баланс (исполнитель отказался от перехода в штат). */
+    fun refund(kind: TransactionKind, title: String, amount: Int) {
+        if (amount <= 0) return
+        balanceAvailable += amount
+        balanceLedger += WalletTransaction("${kind.name.lowercase()}-${makeId()}", kind, title, amount,
+            TransactionStatus.DONE, "Возвращено", clock(), methodTitle = BALANCE_TITLE)
+    }
+
     fun createTopup(amount: Int, company: Company?): Topup {
         if (!meta.wallet.topups) throw error(409, "conflict", "Пополнение по счёту пока не подключено.")
         WalletText.topupIssue(amount, meta.wallet.topupMin)?.let { throwIfInvalid(mapOf("amount" to it)) }
