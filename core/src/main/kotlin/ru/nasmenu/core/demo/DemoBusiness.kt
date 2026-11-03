@@ -14,6 +14,8 @@ import ru.nasmenu.core.model.ShiftDraft
 import ru.nasmenu.core.model.ShiftQuote
 import ru.nasmenu.core.model.ShiftStatus
 import ru.nasmenu.core.model.Subscription
+import ru.nasmenu.core.model.Autopay
+import ru.nasmenu.core.model.AutopayCard
 import ru.nasmenu.core.model.Tariff
 import ru.nasmenu.core.model.TariffPreview
 import ru.nasmenu.core.model.TariffsState
@@ -68,6 +70,8 @@ internal class DemoBusiness(private val store: DemoStore, private val purse: Dem
     private var points = 1
     private var until: Instant? = null
     private var next: String? = null
+    /** Автопродление с карты: какая карта выбрана (null — выключено). */
+    private var autopayCard: Int? = null
 
     /** Коды приглашения компаний (у демо-компании — свой). */
     private val codes = linkedMapOf(50L to "SKLAD777", 51L to "HTL5RVRA", 52L to "KAFE2NAB", 53L to "KLNPLUS8", 54L to "AGRSLNCH")
@@ -125,11 +129,20 @@ internal class DemoBusiness(private val store: DemoStore, private val purse: Dem
         }
         val current = tariffOf(tariff)
         val price = Pricing.withVat(current.price(points), vat)
-        if (purse.balanceAvailable >= price) {
-            purse.charge(TransactionKind.SUBSCRIPTION, "Тариф «${current.title}», продление на ${info.periodDays} дней", price, "Продление")
-            until = end.plusSeconds(info.periodDays * 86_400L)
-        } else {
-            tariff = "start"; points = 1; until = null
+        val card = autopayCard?.let { purse.paymentCard(it) }
+        val title = "Тариф «${current.title}», продление на ${info.periodDays} дней"
+        when {
+            purse.balanceAvailable >= price -> {
+                purse.charge(TransactionKind.SUBSCRIPTION, title, price, "Продление")
+                until = end.plusSeconds(info.periodDays * 86_400L)
+            }
+            card != null -> {
+                purse.chargeCard(TransactionKind.SUBSCRIPTION, "$title (автопродление)", price, card)
+                until = end.plusSeconds(info.periodDays * 86_400L)
+            }
+            else -> {
+                tariff = "start"; points = 1; until = null
+            }
         }
     }
 
@@ -146,8 +159,34 @@ internal class DemoBusiness(private val store: DemoStore, private val purse: Dem
     fun state(charged: Int? = null): TariffsState = TariffsState(
         enabled = info.enabled, vatPct = vat, newPairShifts = info.newPairShifts, freeHireHours = info.freeHireHours,
         periodDays = info.periodDays, tariffs = info.tariffs.map { it.copy(monthlyWithVat = Pricing.withVat(it.monthly, vat)) },
-        extras = info.extras, current = subscription(), balance = purse.balanceAvailable, charged = charged,
+        extras = info.extras, current = subscription(), balance = purse.balanceAvailable, charged = charged, autopay = autopay(),
     )
+
+    private fun autopay(): Autopay {
+        val card = autopayCard?.let { purse.paymentCard(it) }
+        return Autopay(available = info.enabled && store.meta.wallet.cards, enabled = card != null,
+            card = card?.let { AutopayCard(it.id, it.title) })
+    }
+
+    /** Включить автопродление (основная карта, если не выбрана другая) или выключить. */
+    fun setAutopay(enabled: Boolean, methodId: Int?): TariffsState {
+        if (!enabled) {
+            autopayCard = null
+            return state()
+        }
+        if (!info.enabled || !store.meta.wallet.cards) throw error(409, "conflict", "Автопродление с карты пока не подключено.")
+        val card = if (methodId != null) {
+            purse.paymentCard(methodId) ?: throw error(404, "not_found", "Карта не найдена.")
+        } else {
+            purse.paymentCard() ?: throw error(409, "conflict", "Сначала привяжите карту компании в кошельке.")
+        }
+        autopayCard = card.id
+        return state()
+    }
+
+    fun cardRemoved(id: Int) {
+        if (autopayCard == id) autopayCard = null
+    }
 
     private fun validate(code: String, points: Int): Tariff {
         if (!info.enabled) throw error(422, "rule_violation", "Тарифы не подключены: сервис работает с единой комиссией.")

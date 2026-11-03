@@ -66,6 +66,14 @@ class TariffsModel(private val api: SmenaApi, private val onChanged: suspend () 
         preview = null
     }
 
+    /** Автопродление с карты компании; без карты сервер отвечает 409 с подсказкой привязать её в кошельке. */
+    suspend fun setAutopay(enabled: Boolean): Boolean {
+        val result = attempt({ api.setAutopay(enabled) }) { notice = Notice.error(it) } ?: return false
+        state = result
+        notice = Notice(BusinessText.autopayChanged(result.autopay))
+        return true
+    }
+
     /** Перейти на выбранный тариф. `true` — подключён (лист можно закрыть). */
     suspend fun confirm(): Boolean {
         val tariff = pending ?: return false

@@ -122,6 +122,18 @@ internal class DemoWallet(private val meta: Meta, private val makeId: () -> Int,
         return card
     }
 
+    /** Действующая карта компании для оплаты: конкретная или основная. */
+    fun paymentCard(id: Int? = null): PaymentMethod? = methods.values.firstOrNull {
+        it.purpose == MethodPurpose.PAYMENT && it.type == MethodType.CARD && it.isActive && (if (id != null) it.id == id else it.isDefault)
+    } ?: if (id == null) methods.values.firstOrNull { it.purpose == MethodPurpose.PAYMENT && it.type == MethodType.CARD && it.isActive } else null
+
+    /** Списание с сохранённой карты (автопродление тарифа): баланс не меняется, в истории — строка с картой. */
+    fun chargeCard(kind: TransactionKind, title: String, amount: Int, card: PaymentMethod) {
+        if (amount <= 0) return
+        balanceLedger += WalletTransaction("autopay-${makeId()}", kind, title, -amount, TransactionStatus.DONE, "Списано с карты", clock(),
+            methodTitle = card.title)
+    }
+
     /** Списать оплату смены с баланса; 409 — денег не хватает. */
     fun debit(shiftId: Int, title: String, total: Int) {
         if (balanceAvailable < total) {
