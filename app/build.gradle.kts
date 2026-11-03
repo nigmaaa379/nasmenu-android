@@ -39,6 +39,16 @@ fun buildSetting(property: String, env: String, default: String = ""): String =
 
 fun quoted(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
+/**
+ * RuStore Push для телефонов без сервисов Google: SDK подключается флагом `-Pnasmenu.rustorePush=true`
+ * (`NASMENU_RUSTORE_PUSH=true`) с ID проекта из консоли RuStore. Без флага — заглушка, пуши только через FCM.
+ */
+val rustorePush = buildSetting("nasmenu.rustorePush", "NASMENU_RUSTORE_PUSH", "false") == "true"
+val rustoreProjectId = buildSetting("nasmenu.rustoreProjectId", "NASMENU_RUSTORE_PROJECT_ID")
+if (rustorePush && rustoreProjectId.isBlank()) {
+    throw GradleException("RuStore Push: укажите ID проекта -Pnasmenu.rustoreProjectId=… или NASMENU_RUSTORE_PROJECT_ID (docs/PUSH.md).")
+}
+
 val decodeFonts = tasks.register<DecodeFonts>("decodeFonts") {
     source.set(layout.projectDirectory.dir("src/main/fonts"))
     outputDir.set(layout.buildDirectory.dir("generated/fonts/res"))
@@ -67,6 +77,15 @@ android {
         buildConfigField("String", "FIREBASE_API_KEY", quoted(buildSetting("nasmenu.firebaseApiKey", "NASMENU_FIREBASE_API_KEY")))
         buildConfigField("String", "FIREBASE_PROJECT_ID", quoted(buildSetting("nasmenu.firebaseProjectId", "NASMENU_FIREBASE_PROJECT_ID")))
         buildConfigField("String", "FIREBASE_SENDER_ID", quoted(buildSetting("nasmenu.firebaseSenderId", "NASMENU_FIREBASE_SENDER_ID")))
+        // Сервис RuStore Push в манифесте включён только в сборке с SDK.
+        manifestPlaceholders["rustorePush"] = rustorePush.toString()
+        manifestPlaceholders["rustoreProjectId"] = rustoreProjectId
+    }
+
+    sourceSets {
+        getByName("main") {
+            java.srcDir(if (rustorePush) "src/rustore/kotlin" else "src/rustoreStub/kotlin")
+        }
     }
 
     signingConfigs {
@@ -166,6 +185,7 @@ dependencies {
     implementation(libs.androidx.security.crypto)
     implementation(libs.osmdroid)
     implementation(libs.firebase.messaging)
+    if (rustorePush) implementation(libs.rustore.pushclient)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.graphics)

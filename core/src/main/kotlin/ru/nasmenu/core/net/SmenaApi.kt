@@ -104,6 +104,8 @@ interface SmenaApi {
     suspend fun previewTariff(code: String, points: Int = 1): TariffPreview
     /** Перейти на тариф: платный оплачивается с баланса сразу, переход на более дешёвый — со следующего периода. */
     suspend fun changeTariff(code: String, points: Int = 1): TariffsState
+    /** Автопродление с карты компании: `methodId` — какая карта (по умолчанию основная). 409 — карты нет. */
+    suspend fun setAutopay(enabled: Boolean, methodId: Int? = null): TariffsState
     /** Цена смены по тарифу компании до публикации. */
     suspend fun quoteShift(draft: ShiftDraft): ShiftQuote
     suspend fun team(): Team
@@ -138,9 +140,17 @@ interface SmenaApi {
 
     // Уведомления и поддержка
     /** Токен FCM этого устройства: сервер шлёт на него пуши аккаунта. [environment] — `production` или `sandbox`. */
-    suspend fun registerDevice(token: String, environment: String = "production", appVersion: String = ""): PushDevice
+    suspend fun registerDevice(
+        token: String,
+        environment: String = "production",
+        appVersion: String = "",
+        provider: String = PushProvider.FCM,
+    ): PushDevice
     /** Выход или отключение уведомлений: пуши аккаунта на токен больше не идут. */
     suspend fun unregisterDevice(token: String)
+
+    /** Отчёт о падении приложения (вход не обязателен). */
+    suspend fun reportCrash(report: CrashReport): CrashAck
     /** Обращения пользователя, новые сверху. */
     suspend fun supportTickets(offset: Int = 0, limit: Int = 50): SupportTickets
     /** Обращение с перепиской; открытие отмечает ответ поддержки прочитанным. */

@@ -97,7 +97,7 @@ class SupportTest {
         assertEquals(Role.WORKER, client.adminReplySupport(3, "Деньги ушли").user.role)
         assertEquals(
             listOf(
-                """POST /api/v1/devices {"platform":"android","token":"fcm:abc-1_2","environment":"production","app_version":"1.0.0"}""",
+                """POST /api/v1/devices {"platform":"android","token":"fcm:abc-1_2","environment":"production","provider":"fcm","app_version":"1.0.0"}""",
                 "DELETE /api/v1/devices/fcm%3Aabc-1_2",
                 "GET /api/v1/support/tickets?offset=0&limit=50",
                 "GET /api/v1/support/tickets/3",
