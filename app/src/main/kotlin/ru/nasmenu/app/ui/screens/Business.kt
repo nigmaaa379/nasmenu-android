@@ -58,6 +58,7 @@ import ru.nasmenu.app.ui.design.SmenaSheet
 import ru.nasmenu.app.ui.design.SmenaTextField
 import ru.nasmenu.app.ui.design.StatusBadge
 import ru.nasmenu.app.ui.design.Stepper
+import ru.nasmenu.app.ui.design.ToggleRow
 import ru.nasmenu.app.ui.theme.TextRole
 import ru.nasmenu.app.ui.theme.Theme
 import ru.nasmenu.core.domain.BusinessText
@@ -66,6 +67,7 @@ import ru.nasmenu.core.domain.StatusTone
 import ru.nasmenu.core.model.HireOffer
 import ru.nasmenu.core.model.HireStatus
 import ru.nasmenu.core.model.MemberStatus
+import ru.nasmenu.core.model.Autopay
 import ru.nasmenu.core.model.Subscription
 import ru.nasmenu.core.model.Tariff
 import ru.nasmenu.core.model.TeamMember
@@ -91,7 +93,10 @@ fun TariffsScreen(state: MainTabsState) {
         val error = model.errorMessage
         when {
             data != null -> {
-                item(key = "current") { CurrentTariff(data.current, data.balance, data.vatPct) }
+                item(key = "current") { CurrentTariff(data.current, data.balance, data.vatPct, data.autopay) }
+                if (data.enabled && (data.autopay.available || data.autopay.enabled)) {
+                    item(key = "autopay") { AutopayCard(data.autopay, onChange = { model.setAutopay(it) }) }
+                }
                 if (!data.enabled) {
                     item(key = "flat") { InfoNote("Тарифы пока не подключены: действует единая комиссия сервиса.") }
                 }
@@ -121,7 +126,7 @@ fun TariffsScreen(state: MainTabsState) {
 }
 
 @Composable
-private fun CurrentTariff(sub: Subscription, balance: Int, vatPct: Double) {
+private fun CurrentTariff(sub: Subscription, balance: Int, vatPct: Double, autopay: Autopay) {
     ReceiptCard {
         ReceiptTitle("Ваш тариф")
         LeaderRow("Тариф", BusinessText.current(sub), icon = SIcons.company)
@@ -136,8 +141,43 @@ private fun CurrentTariff(sub: Subscription, balance: Int, vatPct: Double) {
         if (next != null && until != null) {
             InfoNote("С ${Format.dayMonth(until)} — тариф «$next». Передумали — подключите «${sub.title}» снова.", icon = SIcons.calendar)
         } else if (until != null) {
-            SText("Продлится ${Format.dayMonth(until)} с баланса, если на нём хватит денег (НДС ${BusinessText.percent(vatPct)}).",
-                TextRole.CAPTION, color = Theme.colors.inkSoft)
+            val card = autopay.card
+            SText(
+                if (autopay.enabled && card != null) {
+                    "Продлится ${Format.dayMonth(until)} с баланса, а если не хватит — с карты ${card.title} " +
+                        "(НДС ${BusinessText.percent(vatPct)})."
+                } else {
+                    "Продлится ${Format.dayMonth(until)} с баланса, если на нём хватит денег (НДС ${BusinessText.percent(vatPct)})."
+                },
+                TextRole.CAPTION, color = Theme.colors.inkSoft,
+            )
+        }
+    }
+}
+
+/** Автопродление с карты: переключатель сразу уходит на сервер, при ошибке возвращается назад. */
+@Composable
+private fun AutopayCard(autopay: Autopay, onChange: suspend (Boolean) -> Boolean) {
+    val scope = rememberCoroutineScope()
+    var checked by remember(autopay.enabled) { mutableStateOf(autopay.enabled) }
+    var busy by remember { mutableStateOf(false) }
+    PaperCard {
+        ToggleRow(checked, onChange = { value ->
+            if (busy) return@ToggleRow
+            checked = value
+            busy = true
+            scope.launch {
+                try {
+                    if (!onChange(value)) checked = autopay.enabled
+                } finally {
+                    busy = false
+                }
+            }
+        }) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                SText("Автопродление с карты", TextRole.CALLOUT, color = Theme.colors.ink)
+                SText(BusinessText.autopayHint(autopay), TextRole.CAPTION, color = Theme.colors.inkSoft)
+            }
         }
     }
 }

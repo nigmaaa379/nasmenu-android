@@ -6,6 +6,8 @@ import ru.nasmenu.core.demo.DemoMeta
 import ru.nasmenu.core.domain.BusinessText
 import ru.nasmenu.core.domain.MoscowTime
 import ru.nasmenu.core.domain.Pricing
+import ru.nasmenu.core.model.Autopay
+import ru.nasmenu.core.model.AutopayCard
 import ru.nasmenu.core.model.HireStatus
 import ru.nasmenu.core.model.LevelCode
 import ru.nasmenu.core.model.PayoutStatus
@@ -192,7 +194,57 @@ class BusinessTest {
     }
 
     // endregion
+    @Test fun clientDecodesAutopayAndSendsToggle() = runTest {
+        val (api, seen) = client {
+            """{"enabled":true,"vat_pct":22.0,"tariffs":[],"current":{"tariff":"business","title":"Бизнес","points":1},
+              "balance":100,"autopay":{"available":true,"enabled":true,"card":{"id":7,"title":"Мир •• 4242"},
+              "order":"balance_then_card"}}"""
+        }
+        val state = api.setAutopay(true, 7)
+        assertTrue(state.autopay.active)
+        assertEquals(7, state.autopay.card?.id)
+        assertEquals("""POST /api/v1/tariffs/autopay {"enabled":true,"method_id":7}""", seen[0])
+        api.setAutopay(false)
+        assertEquals("""POST /api/v1/tariffs/autopay {"enabled":false}""", seen[1])
+        // Старый сервер без автопродления: по умолчанию выключено и недоступно.
+        val (old, _) = client { """{"enabled":true,"tariffs":[],"current":{"tariff":"start","title":"Старт"},"balance":0}""" }
+        assertFalse(old.tariffs().autopay.available)
+        assertFalse(old.tariffs().autopay.active)
+    }
+
+    @Test fun autopayTexts() {
+        val on = Autopay(available = true, enabled = true, card = AutopayCard(1, "Мир •• 4242"))
+        assertTrue(BusinessText.autopayHint(on).contains("Мир •• 4242"))
+        assertEquals("Автопродление включено: Мир •• 4242.", BusinessText.autopayChanged(on))
+        assertTrue(BusinessText.autopayHint(Autopay(available = true)).contains("только с баланса"))
+        assertTrue(BusinessText.autopayChanged(Autopay()).startsWith("Автопродление выключено"))
+    }
+
     // region Демо: компания
+
+    @Test fun demoAutopayRenewsFromCardWhenBalanceIsShort() = runTest {
+        var clock = now
+        val api = DemoApi(clock = { clock }, registeredAs = Role.EMPLOYER)
+        assertTrue(api.tariffs().autopay.available)
+        assertFalse(api.tariffs().autopay.enabled)
+        val on = api.setAutopay(true)
+        assertTrue(on.autopay.active)
+        assertEquals("Мир •• 4242", on.autopay.card?.title)
+        // «Сеть»: 18 178 ₽ из 30 000 — на продление баланса уже не хватит.
+        assertEquals(30_000 - 18_178, api.changeTariff("network", 1).balance)
+        clock = now.plusSeconds(31 * 86_400L)
+        val renewed = api.tariffs()
+        assertEquals("network", renewed.current.tariff)
+        assertEquals(30_000 - 18_178, renewed.balance)
+        assertTrue(api.walletTransactions(0).items.any { it.kind == TransactionKind.SUBSCRIPTION && it.methodTitle == "Мир •• 4242" })
+        // Без карты автопродление выключается; включить снова нельзя, пока карту не привяжут.
+        api.removeMethod(renewed.autopay.card!!.id)
+        assertFalse(api.tariffs().autopay.enabled)
+        val error = assertFailsWith<ApiError.Server> { api.setAutopay(true) }
+        assertEquals(409, error.status)
+        assertFailsWith<ApiError.Server> { api.setAutopay(true, 999) }.let { assertEquals(404, it.status) }
+        assertFalse(api.setAutopay(false).autopay.enabled)
+    }
 
     @Test fun demoEmployerChangesTariffFromBalance() = runTest {
         val api = DemoApi(clock = { now }, registeredAs = Role.EMPLOYER)
