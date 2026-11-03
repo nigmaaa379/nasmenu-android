@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Отладочная сборка: HTTP разрешён и для адресов локальной сети (192.168.*, 10.*, 172.16–31.*).
+     Само приложение всё равно пускает HTTP только на локальные адреса (ServerAddress). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

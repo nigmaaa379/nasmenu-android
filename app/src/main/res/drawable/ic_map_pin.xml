@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Метка смены на карте: розовая булавка с тёмной точкой. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="36dp"
+    android:height="44dp"
+    android:viewportWidth="36"
+    android:viewportHeight="44">
+    <path android:fillColor="#FF4F8B" android:strokeColor="#17181C" android:strokeWidth="2"
+        android:pathData="M18,2C9.7,2 3,8.6 3,16.8C3,27.6 18,42 18,42C18,42 33,27.6 33,16.8C33,8.6 26.3,2 18,2Z" />
+    <path android:fillColor="#17181C" android:pathData="M18,16.5m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+</vector>
