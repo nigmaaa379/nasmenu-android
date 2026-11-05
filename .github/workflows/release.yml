@@ -35,9 +35,9 @@ jobs:
         shell: bash
         run: |
           if [ "${{ github.event_name }}" = "push" ]; then name="${GITHUB_REF_NAME#android-v}"; else name="${{ inputs.version_name }}"; fi
-          # versionCode только растёт: номер запуска workflow + запас над версиями, выпущенными вручную.
+          # versionCode только растёт: ГГММДДЧЧ (UTC) — так же, как scripts/release.sh на своём компьютере.
           echo "name=$name" >> "$GITHUB_OUTPUT"
-          echo "code=$(( ${{ github.run_number }} + 100 ))" >> "$GITHUB_OUTPUT"
+          echo "code=$(date -u +%y%m%d%H)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v4
         with:

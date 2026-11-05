@@ -106,9 +106,11 @@ android {
             keyPassword = "android"
         }
         create("release") {
+            // Ключ: файлом (scripts/release.sh, NASMENU_KEYSTORE_FILE) или base64 (секрет GitHub Actions).
+            val keystoreFile = System.getenv("NASMENU_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }?.let { file(it) }
             val keystore = System.getenv("NASMENU_KEYSTORE_B64")
-            if (!keystore.isNullOrBlank()) {
-                storeFile = decodeKeystore(keystore, "release.keystore")
+            if (keystoreFile != null || !keystore.isNullOrBlank()) {
+                storeFile = keystoreFile ?: decodeKeystore(keystore!!, "release.keystore")
                 storePassword = System.getenv("NASMENU_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("NASMENU_KEY_ALIAS")
                 keyPassword = System.getenv("NASMENU_KEY_PASSWORD")
