@@ -7,8 +7,9 @@
 
 1. В [консоли Firebase](https://console.firebase.google.com) создайте проект и добавьте Android-приложение
    `ru.nasmenu.app` (для отладочной сборки — ещё одно, `ru.nasmenu.app.debug`).
-2. Плагин google-services не нужен: из `google-services.json` возьмите четыре значения и передайте их сборке
-   (секреты GitHub Actions или `-P` в Gradle):
+2. Плагин google-services не нужен: четыре значения из `google-services.json` уже прописаны в
+   `app/build.gradle.kts` (проект `nasmenu-bf8e6`, приложение `ru.nasmenu.app`) — это публичные параметры
+   клиента, не секреты. Переопределить можно секретами GitHub Actions или `-P` в Gradle:
 
 | Секрет / переменная            | Gradle-свойство             | Откуда в `google-services.json`           |
 |--------------------------------|-----------------------------|-------------------------------------------|
@@ -16,6 +17,9 @@
 | `NASMENU_FIREBASE_API_KEY`     | `nasmenu.firebaseApiKey`    | `client[].api_key[].current_key`          |
 | `NASMENU_FIREBASE_PROJECT_ID`  | `nasmenu.firebaseProjectId` | `project_info.project_id`                 |
 | `NASMENU_FIREBASE_SENDER_ID`   | `nasmenu.firebaseSenderId`  | `project_info.project_number`             |
+| `NASMENU_FIREBASE_DEBUG_APP_ID`| `nasmenu.firebaseDebugAppId`| `mobilesdk_app_id` приложения `ru.nasmenu.app.debug` |
+
+   Отладочная сборка (`ru.nasmenu.app.debug`) получает пуши, только когда задан её `mobilesdk_app_id`.
 
 3. На сервере: Project settings → Service accounts → Generate new private key, файл JSON положите в
    `./data/keys/` и укажите `FCM_SERVICE_ACCOUNT_PATH=/data/keys/<файл>.json`.
