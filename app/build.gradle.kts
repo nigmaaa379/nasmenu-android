@@ -72,11 +72,16 @@ android {
             "String", "MAP_ATTRIBUTION",
             quoted(buildSetting("nasmenu.mapAttribution", "NASMENU_MAP_ATTRIBUTION", "© OpenStreetMap contributors")),
         )
-        // Пуши (FCM): параметры приложения из консоли Firebase. Пусто — приложение работает без пушей (docs/PUSH.md).
-        buildConfigField("String", "FIREBASE_APP_ID", quoted(buildSetting("nasmenu.firebaseAppId", "NASMENU_FIREBASE_APP_ID")))
-        buildConfigField("String", "FIREBASE_API_KEY", quoted(buildSetting("nasmenu.firebaseApiKey", "NASMENU_FIREBASE_API_KEY")))
-        buildConfigField("String", "FIREBASE_PROJECT_ID", quoted(buildSetting("nasmenu.firebaseProjectId", "NASMENU_FIREBASE_PROJECT_ID")))
-        buildConfigField("String", "FIREBASE_SENDER_ID", quoted(buildSetting("nasmenu.firebaseSenderId", "NASMENU_FIREBASE_SENDER_ID")))
+        // Пуши (FCM): проект Firebase «NaSmenu», приложение ru.nasmenu.app (docs/PUSH.md).
+        // Это публичные параметры клиента из google-services.json, не секреты; переопределяются -P или переменными.
+        buildConfigField("String", "FIREBASE_APP_ID",
+            quoted(buildSetting("nasmenu.firebaseAppId", "NASMENU_FIREBASE_APP_ID", "1:906260650027:android:527bd9008028888c25f26e")))
+        buildConfigField("String", "FIREBASE_API_KEY",
+            quoted(buildSetting("nasmenu.firebaseApiKey", "NASMENU_FIREBASE_API_KEY", "AIzaSyA-ffaslHmhc1KkInEFtxaQc3hjIcA5cwg")))
+        buildConfigField("String", "FIREBASE_PROJECT_ID",
+            quoted(buildSetting("nasmenu.firebaseProjectId", "NASMENU_FIREBASE_PROJECT_ID", "nasmenu-bf8e6")))
+        buildConfigField("String", "FIREBASE_SENDER_ID",
+            quoted(buildSetting("nasmenu.firebaseSenderId", "NASMENU_FIREBASE_SENDER_ID", "906260650027")))
         // Сервис RuStore Push в манифесте включён только в сборке с SDK.
         manifestPlaceholders["rustorePush"] = rustorePush.toString()
         manifestPlaceholders["rustoreProjectId"] = rustoreProjectId
@@ -119,6 +124,10 @@ android {
             versionNameSuffix = "-debug"
             // Эмулятор Android видит компьютер разработчика по адресу 10.0.2.2.
             buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:8080\"")
+            // У отладочной сборки свой пакет ru.nasmenu.app.debug — и своё приложение в Firebase.
+            // Пока его ID не задан, отладочная сборка работает без пушей.
+            buildConfigField("String", "FIREBASE_APP_ID",
+                quoted(buildSetting("nasmenu.firebaseDebugAppId", "NASMENU_FIREBASE_DEBUG_APP_ID")))
         }
         release {
             isMinifyEnabled = true
