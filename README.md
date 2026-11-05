@@ -71,7 +71,8 @@ FCM, а на телефонах без сервисов Google — RuStore Push 
 gradle :core:test :app:testDebugUnitTest   # логика, демо-API и снимки экранов (Robolectric + Roborazzi)
 gradle :app:lintDebug
 gradle :app:assembleDebug                  # app/build/outputs/apk/debug
-gradle :app:assembleRelease                # подпись из NASMENU_KEYSTORE_B64 и др., иначе отладочным ключом
+gradle :app:assembleRelease                # подпись из NASMENU_KEYSTORE_FILE/_B64 и др., иначе отладочным ключом
+bash scripts/release.sh 1.0.0              # подписанные сборки для Google Play и RuStore (docs/RELEASE.md)
 ```
 
 Снимки экранов на демо-данных сохраняются в `app/build/outputs/roborazzi`.

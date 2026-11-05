@@ -2,33 +2,48 @@
 
 ## 1. Ключ подписи (один раз, хранить вечно)
 
+На Mac (нужна Android Studio — из неё берётся `keytool`):
+
 ```sh
-keytool -genkeypair -v -keystore nasmenu-release.jks -alias nasmenu -keyalg RSA -keysize 4096 -validity 10000
-base64 -w0 nasmenu-release.jks > nasmenu-release.jks.b64
+bash scripts/make-keystore.sh
 ```
 
-Секреты репозитория (Settings → Secrets and variables → Actions):
-
-| Секрет | Значение |
-| --- | --- |
-| `NASMENU_KEYSTORE_B64` | содержимое `nasmenu-release.jks.b64` |
-| `NASMENU_KEYSTORE_PASSWORD` | пароль хранилища |
-| `NASMENU_KEY_ALIAS` | `nasmenu` |
-| `NASMENU_KEY_PASSWORD` | пароль ключа |
-| `NASMENU_MAP_TILE_URL` | шаблон плиток, например `https://api.maptiler.com/maps/streets-v2/256/{z}/{x}/{y}.png?key=КЛЮЧ` |
-
-Копию `.jks` и паролей — в менеджер паролей и офлайн. Потеря ключа = невозможность обновлять
-приложение в RuStore (в Google Play спасает Play App Signing — включите его при первой загрузке).
+Скрипт спросит пароль, создаст `~/.nasmenu/nasmenu-release.jks` (alias `nasmenu`, PKCS12, RSA 4096) и покажет
+SHA-256 отпечаток. **Сразу сделайте копию** `.jks` (флешка + облако) и сохраните пароль в менеджер паролей.
+Потеря ключа = невозможность обновлять приложение в RuStore (в Google Play спасает Play App Signing —
+включите его при первой загрузке).
 
 ## 2. Сборка
 
-Тег `android-v1.0.0` (или вручную: Actions → Android release → Run workflow) собирает подписанные
-`.aab` и `.apk`, `mapping.txt` для расшифровки падений и кладёт их в черновик GitHub Release.
-`versionCode` = номер запуска + 100, растёт сам.
+### На своём компьютере (основной способ)
 
-Без `NASMENU_MAP_TILE_URL` карта берёт публичные плитки OpenStreetMap: для теста годится, для выпуска —
-нет (правила tile.openstreetmap.org запрещают нагрузку приложений). Подойдут MapTiler (бесплатный тариф
-100 тыс. плиток/мес), Яндекс Tiles API, 2ГИС. Подпись правообладателя карты задаётся `NASMENU_MAP_ATTRIBUTION`.
+```sh
+bash scripts/release.sh 1.0.0             # тесты → Google Play .aab + RuStore .apk/.aab в dist/
+bash scripts/release.sh 1.0.1 rustore     # только RuStore
+```
+
+- JDK и SDK берутся из Android Studio, Gradle 8.11.1 скачивается в `~/.nasmenu` при первом запуске.
+- `versionCode` = ГГММДДЧЧ по UTC (например `26110514`) — растёт сам; две сборки в один час не выпускайте.
+- RuStore Push: ID проекта (консоль RuStore → приложение → Push-уведомления → Проекты) положите в
+  `~/.nasmenu/rustore-project-id` или передайте `NASMENU_RUSTORE_PROJECT_ID=…`. Без него RuStore-сборка
+  получает пуши только через Firebase (телефоны с сервисами Google).
+- `dist/mapping-*.txt` сохраняйте для каждой версии — по нему расшифровываются отчёты о падениях.
+
+### GitHub Actions
+
+Тег `android-v1.0.0` (или Actions → Android release → Run workflow) собирает подписанные `.aab` и `.apk`
+в черновик GitHub Release. Нужны секреты (Settings → Secrets and variables → Actions):
+
+| Секрет | Значение |
+| --- | --- |
+| `NASMENU_KEYSTORE_B64` | содержимое `~/.nasmenu/nasmenu-release.jks.b64` (`pbcopy < ~/.nasmenu/nasmenu-release.jks.b64`) |
+| `NASMENU_KEYSTORE_PASSWORD` | пароль |
+| `NASMENU_KEY_ALIAS` | `nasmenu` |
+| `NASMENU_KEY_PASSWORD` | тот же пароль |
+
+Карта (MapTiler) и Firebase уже вписаны в `app/build.gradle.kts`; переопределяются `NASMENU_MAP_TILE_URL`,
+`NASMENU_FIREBASE_*`. Ключ MapTiler ограничен User-Agent `ru.nasmenu.app` — менять пакет нельзя без правки
+ограничений в кабинете MapTiler.
 
 ## 3. Карточка приложения
 
@@ -59,8 +74,16 @@ base64 -w0 nasmenu-release.jks > nasmenu-release.jks.b64
 
 ## 5. RuStore
 
-Консоль разработчика RuStore (нужен аккаунт самозанятого/ИП/ООО), загрузка того же `.aab` или `.apk`.
-Политика и описание — те же. RuStore требует подпись тем же ключом для всех обновлений.
+1. console.rustore.ru → аккаунт разработчика (самозанятый/ИП/ООО, проверка 1–3 дня).
+2. «Создать приложение» → пакет `ru.nasmenu.app` → загрузите `dist/nasmenu-<версия>-rustore.apk`.
+   RuStore попросит подтвердить владение ключом подписи — следуйте инструкции в консоли.
+3. Push-уведомления → Проекты → создать: **ID проекта** → `~/.nasmenu/rustore-project-id` (пересоберите
+   `bash scripts/release.sh … rustore`), **сервисный токен** → `RUSTORE_SERVICE_TOKEN` на сервере вместе с
+   `RUSTORE_PROJECT_ID`.
+4. Политика, описание, снимки экранов — те же. Все обновления — тем же ключом.
+
+Если сборка с RuStore Push пишет `Could not find ru.rustore.sdk:pushclient:…` — поставьте актуальную версию
+SDK из документации RuStore (rustore.ru/help/sdk/push-notifications) в `gradle/libs.versions.toml` → `rustorePush`.
 
 ## 6. Перед выпуском
 
