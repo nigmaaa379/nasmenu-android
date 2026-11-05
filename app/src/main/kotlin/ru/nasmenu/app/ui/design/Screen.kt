@@ -1,6 +1,18 @@
 package ru.nasmenu.app.ui.design
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,7 +35,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -53,8 +65,8 @@ import ru.nasmenu.app.ui.theme.smena
 val ContentMaxWidth = 560.dp
 
 /**
- * Экран на синем фоне. Корневой экран вкладки — с крупным заголовком, который сворачивается при прокрутке
- * (как large title iOS); вложенный ([onBack] задан) — с заголовком по центру и кнопкой «Назад».
+ * Экран на синем фоне. Корневой экран вкладки — заголовок «КАПС ═══» слева в одной строке с действиями;
+ * вложенный ([onBack] задан) — с заголовком по центру и кнопкой «Назад».
  * Содержимое — ленивый список, центрированный по ширине [ContentMaxWidth].
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -82,34 +94,31 @@ fun GroundScreen(
         navigationIconContentColor = c.onGround,
         actionIconContentColor = c.onGround,
     )
-    val behavior = if (!inlineTitle) {
-        TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    } else {
-        TopAppBarDefaults.pinnedScrollBehavior()
-    }
+    val behavior = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
         modifier = modifier.nestedScroll(behavior.nestedScrollConnection),
         containerColor = c.ground,
         contentColor = c.onGround,
         topBar = {
             if (!inlineTitle) {
-                LargeTopAppBar(
-                    title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semanticsHeading()) },
+                // Компактная шапка без пустой полосы сверху: «КОШЕЛЁК ═══════» и действия в одной строке.
+                TopAppBar(
+                    title = { RuledTitle(title) },
                     actions = actions,
-                    // Как large title iOS: строка навигации 64 + крупный заголовок, без лишнего пустого места.
-                    expandedHeight = 112.dp,
                     colors = colors,
                     scrollBehavior = behavior,
                 )
             } else {
-                CenterAlignedTopAppBar(
-                    title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = smena(TextRole.HEADLINE),
-                        modifier = Modifier.semanticsHeading()) },
-                    navigationIcon = { if (navigation != null) navigation() else if (onBack != null) BackButton(onBack) },
-                    actions = actions,
-                    colors = colors,
-                    scrollBehavior = behavior,
-                )
+                Column(Modifier.background(c.ground)) {
+                    CenterAlignedTopAppBar(
+                        title = { BarTitle(title) },
+                        navigationIcon = { if (navigation != null) navigation() else if (onBack != null) BackButton(onBack) },
+                        actions = actions,
+                        colors = colors,
+                        scrollBehavior = behavior,
+                    )
+                    HeaderRule()
+                }
             }
         },
         bottomBar = bottomBar,
@@ -121,6 +130,59 @@ fun GroundScreen(
             NoticeHost(notice, onNoticeDismiss)
         }
     }
+}
+
+/**
+ * Заголовок корневого экрана в стиле лендинга: КАПС и двойная линия до края — «КОШЕЛЁК ═══════».
+ */
+@Composable
+private fun RuledTitle(title: String) {
+    val color = Theme.colors.onGround
+    Row(
+        Modifier.fillMaxWidth().padding(end = 16.dp).headerSemantics(title),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title.uppercase(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = smena(TextRole.TITLE).copy(fontSize = 26.sp, lineHeight = 30.sp, letterSpacing = (-0.01).em))
+        Canvas(Modifier.weight(1f).widthIn(min = 24.dp).height(7.dp)) {
+            val h = 2.dp.toPx()
+            drawRect(color, Offset(0f, 0f), Size(size.width, h))
+            drawRect(color, Offset(0f, h + 3.dp.toPx()), Size(size.width, h))
+        }
+    }
+}
+
+/** Заголовок вложенного экрана: компактный КАПС брендовым шрифтом по центру. */
+@Composable
+private fun BarTitle(title: String) {
+    Text(
+        title.uppercase(),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        style = smena(TextRole.TITLE).copy(fontSize = 20.sp, lineHeight = 24.sp, letterSpacing = 0.02.em),
+        modifier = Modifier.headerSemantics(title),
+    )
+}
+
+/** Двойная «чековая» линия под панелью: отделяет шапку от прокручиваемого содержимого. */
+@Composable
+private fun HeaderRule() {
+    val color = Theme.colors.onGround.copy(alpha = 0.45f)
+    BoxWithConstraints(Modifier.fillMaxWidth().background(Theme.colors.ground)) {
+        val side = maxOf(Theme.gutter, (maxWidth - ContentMaxWidth) / 2)
+        Canvas(Modifier.fillMaxWidth().padding(start = side, end = side, bottom = 6.dp).height(5.dp)) {
+            val h = 1.5.dp.toPx()
+            drawRect(color, Offset(0f, 0f), Size(size.width, h))
+            drawRect(color, Offset(0f, size.height - h), Size(size.width, h))
+        }
+    }
+}
+
+/** Экранный диктор и тесты читают заголовок как есть, а не по буквам капсом. */
+private fun Modifier.headerSemantics(title: String): Modifier = clearAndSetSemantics {
+    text = AnnotatedString(title)
+    heading()
 }
 
 @Composable
