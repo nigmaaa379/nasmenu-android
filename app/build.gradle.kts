@@ -66,11 +66,16 @@ android {
         versionCode = buildSetting("nasmenu.versionCode", "NASMENU_VERSION_CODE", "2").toInt()
         versionName = buildSetting("nasmenu.versionName", "NASMENU_VERSION_NAME", "1.0.0")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // Плитки карты: шаблон URL с {z}/{x}/{y} (например, MapTiler с ключом). Пусто — плитки OpenStreetMap.
-        buildConfigField("String", "MAP_TILE_URL", quoted(buildSetting("nasmenu.mapTileUrl", "NASMENU_MAP_TILE_URL")))
+        // Плитки карты: MapTiler Streets, шаблон URL с {z}/{x}/{y}. Ключ публичный (он всё равно виден в APK),
+        // в консоли MapTiler ограничен User-Agent «ru.nasmenu.app» — его osmdroid берёт из имени пакета.
+        buildConfigField(
+            "String", "MAP_TILE_URL",
+            quoted(buildSetting("nasmenu.mapTileUrl", "NASMENU_MAP_TILE_URL",
+                "https://api.maptiler.com/maps/streets-v2/256/{z}/{x}/{y}.png?key=ETvoVmpXCWQbwFtXQ5zu")),
+        )
         buildConfigField(
             "String", "MAP_ATTRIBUTION",
-            quoted(buildSetting("nasmenu.mapAttribution", "NASMENU_MAP_ATTRIBUTION", "© OpenStreetMap contributors")),
+            quoted(buildSetting("nasmenu.mapAttribution", "NASMENU_MAP_ATTRIBUTION", "© MapTiler © OpenStreetMap contributors")),
         )
         // Пуши (FCM): проект Firebase «NaSmenu», приложение ru.nasmenu.app (docs/PUSH.md).
         // Это публичные параметры клиента из google-services.json, не секреты; переопределяются -P или переменными.
